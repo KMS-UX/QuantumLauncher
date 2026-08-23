@@ -8,7 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -497,10 +497,10 @@ fun ReticleOverlay(
 fun TelemetryItem(label: String, value: String, color: Color) {
     Card(
         colors = CardDefaults.cardColors(containerColor = Phosphor.Crt.copy(alpha = 0.85f)),
-        shape = RoundedCornerShape(2.dp),
+        shape = CutCornerShape(2.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, color.copy(alpha = 0.4f), RoundedCornerShape(2.dp))
+            .border(1.dp, color.copy(alpha = 0.4f), CutCornerShape(2.dp))
     ) {
         Column(modifier = Modifier.padding(6.dp)) {
             Text(label, color = color.copy(alpha = 0.6f), fontSize = 9.sp)
@@ -515,7 +515,7 @@ fun UtilityButton(onClick: () -> Unit, text: String, color: Color) {
         modifier = Modifier
             .fillMaxWidth()
             .background(Phosphor.Crt.copy(alpha = 0.85f))
-            .border(1.dp, color, RoundedCornerShape(4.dp))
+            .border(1.dp, color, CutCornerShape(4.dp))
             .clickable { onClick() }
             .padding(vertical = 5.dp, horizontal = 8.dp),
         contentAlignment = Alignment.Center

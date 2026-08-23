@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
@@ -98,7 +98,7 @@ fun ConfigScreen(
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(width = 1.dp, color = themeColor.copy(alpha = 0.4f), shape = RoundedCornerShape(4.dp))
+                .border(width = 1.dp, color = themeColor.copy(alpha = 0.4f), shape = CutCornerShape(4.dp))
         )
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -127,7 +127,7 @@ fun ConfigScreen(
             }
             Row(
                 modifier = Modifier
-                    .border(width = 1.dp, color = themeColor, shape = RoundedCornerShape(4.dp))
+                    .border(width = 1.dp, color = themeColor, shape = CutCornerShape(4.dp))
                     .clickable { onCycleHue() }
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {

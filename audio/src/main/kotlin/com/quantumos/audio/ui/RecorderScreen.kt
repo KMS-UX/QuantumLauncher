@@ -23,9 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,6 +51,8 @@ import com.quantumos.appshell.PleaseStandbyCard
 import com.quantumos.appshell.QuantumIcon
 import com.quantumos.audio.AudioViewModel
 import com.quantumos.appshell.GlyphLabel
+import com.quantumos.appshell.QuantumButton
+import com.quantumos.appshell.ButtonEmphasis
 
 /*
  * RECORDER -- AUDIO's default/primary screen (matches the source app's already-correct
@@ -124,7 +124,7 @@ fun RecorderScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(180.dp)
-                    .border(width = 1.dp, color = themeColor, shape = RoundedCornerShape(4.dp))
+                    .border(width = 1.dp, color = themeColor, shape = CutCornerShape(4.dp))
                     .background(Phosphor.Crt)
                     .padding(6.dp)
             ) {
@@ -207,49 +207,30 @@ fun RecorderScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (!isRecordingState) {
-                    Button(
-                        onClick = {
-                            if (recordPermission.status.isGranted) {
-                                viewModel.startRecording()
-                            } else {
-                                recordPermission.launchPermissionRequest()
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Phosphor.Warn.copy(alpha = 0.15f)),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .size(width = 150.dp, height = 56.dp)
-                            .border(width = 2.dp, color = Phosphor.Warn, shape = RoundedCornerShape(8.dp))
+                    // RECORD is the module's primary transport control and stays on --warn:
+                    // it is the one action that starts writing. Was a Material Button with an 8dp
+                    // rounded shape -- the roundest thing in AUDIO -- plus a tinted container and a
+                    // manual border over it.
+                    QuantumButton(
+                        "RECORD", Phosphor.Warn, themeColor.copy(alpha = 0.6f), Fonts.ChakraPetch,
+                        glyph = Glyph.Record,
+                        emphasis = ButtonEmphasis.WARN,
+                        fontSize = 14.sp,
+                        modifier = Modifier.size(width = 150.dp, height = 56.dp),
                     ) {
-                        QuantumIcon(Glyph.Record, tint = Phosphor.Warn, size = 16.dp)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "RECORD",
-                            color = Phosphor.Warn,
-                            fontSize = 14.sp,
-                            fontFamily = Fonts.ChakraPetch,
-                            fontWeight = FontWeight.Bold
-                        )
+                        if (recordPermission.status.isGranted) {
+                            viewModel.startRecording()
+                        } else {
+                            recordPermission.launchPermissionRequest()
+                        }
                     }
                 } else {
-                    Button(
-                        onClick = { viewModel.stopRecording() },
-                        colors = ButtonDefaults.buttonColors(containerColor = themeColor.copy(alpha = 0.15f)),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .size(width = 150.dp, height = 56.dp)
-                            .border(width = 2.dp, color = themeColor, shape = RoundedCornerShape(8.dp))
-                    ) {
-                        QuantumIcon(Glyph.Stop, tint = themeColor, size = 16.dp)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "STOP",
-                            color = themeColor,
-                            fontSize = 14.sp,
-                            fontFamily = Fonts.ChakraPetch,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    QuantumButton(
+                        "STOP", themeColor, themeColor.copy(alpha = 0.6f), Fonts.ChakraPetch,
+                        glyph = Glyph.Stop,
+                        fontSize = 14.sp,
+                        modifier = Modifier.size(width = 150.dp, height = 56.dp),
+                    ) { viewModel.stopRecording() }
                 }
             }
 
@@ -268,7 +249,7 @@ fun RecorderScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .border(width = 1.dp, color = themeColor.copy(alpha = 0.3f), shape = RoundedCornerShape(4.dp))
+                    .border(width = 1.dp, color = themeColor.copy(alpha = 0.3f), shape = CutCornerShape(4.dp))
                     .background(Phosphor.Crt)
                     .padding(4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)

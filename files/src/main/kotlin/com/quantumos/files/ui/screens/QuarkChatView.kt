@@ -15,10 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +35,9 @@ import com.quantumos.appshell.Phosphor
 import com.quantumos.appshell.QuantumIcon
 import com.quantumos.files.viewmodel.FileExplorerViewModel
 import com.quantumos.files.viewmodel.QuarkChatState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CutCornerShape
+import com.quantumos.appshell.QuantumTextField
 
 /*
  * QuarkChatView -- ported from the standalone app's QuarkChatView (FILES's own in-app co-pilot
@@ -65,7 +64,7 @@ fun QuarkChatView(
                     .size(12.dp)
                     .background(
                         color = if (viewModel.quarkState == QuarkChatState.SCAN) Phosphor.AmberBright else primaryColor,
-                        shape = RoundedCornerShape(6.dp)
+                        shape = CutCornerShape(4.dp)
                     )
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -117,7 +116,7 @@ fun QuarkChatView(
                             Surface(
                                 color = if (msg.isUser) primaryColor.copy(alpha = 0.1f) else Color.Transparent,
                                 border = if (msg.isUser) BorderStroke(1.dp, primaryColor.copy(alpha = 0.3f)) else null,
-                                shape = RoundedCornerShape(4.dp)
+                                shape = CutCornerShape(4.dp)
                             ) {
                                 Text(
                                     text = msg.text,
@@ -139,35 +138,34 @@ fun QuarkChatView(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedTextField(
+                        // Was a Material OutlinedTextField: rounded outline, its own minimum height, and a
+            // label that ANIMATES from placeholder into a notch in the border -- interpolated
+            // motion on an idle control. The house field is the `> ` console prompt.
+
+            QuantumTextField(
                 value = inputChat,
                 onValueChange = { inputChat = it },
-                textStyle = TextStyle(
-                    fontFamily = Fonts.ChakraPetch,
-                    fontSize = 13.sp,
-                    color = primaryColor
-                ),
-                placeholder = { Text("Consult with QUARK...", color = dimColor) },
+                color = primaryColor,
+                dimColor = primaryColor.copy(alpha = 0.6f),
+                font = Fonts.ChakraPetch,
+                placeholder = "CONSULT WITH QUARK…",
                 modifier = Modifier.weight(1f),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = primaryColor,
-                    unfocusedBorderColor = dimColor,
-                    cursorColor = primaryColor,
-                    focusedTextColor = primaryColor,
-                    unfocusedTextColor = primaryColor
-                ),
-                singleLine = true
             )
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            IconButton(
-                onClick = {
-                    if (inputChat.isNotBlank()) {
-                        viewModel.talkToQuark(inputChat)
-                        inputChat = ""
+            // Was a Material IconButton: a 48dp circular ripple target with its own minimum size,
+            // which is Material's touch-target contract rather than the house's. Plain clickable
+            // with no indication -- the glyph is the control.
+            Box(
+                Modifier
+                    .clickable(indication = null, interactionSource = null) {
+                        if (inputChat.isNotBlank()) {
+                            viewModel.talkToQuark(inputChat)
+                            inputChat = ""
+                        }
                     }
-                }
+                    .padding(8.dp)
             ) {
                 QuantumIcon(Glyph.Send, tint = primaryColor, size = 20.dp)
             }

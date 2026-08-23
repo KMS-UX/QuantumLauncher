@@ -19,14 +19,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -43,6 +37,12 @@ import com.quantumos.appshell.QuantumIcon
 import com.quantumos.files.viewmodel.FileExplorerViewModel
 import com.quantumos.files.viewmodel.FileItem
 import com.quantumos.appshell.GlyphLabel
+import com.quantumos.appshell.QuantumButton
+import com.quantumos.appshell.ButtonEmphasis
+import androidx.compose.foundation.shape.CutCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.foundation.clickable
 
 /*
  * ExplorerView -- ported from the standalone app's ExplorerView (same domain logic, restyled onto
@@ -91,47 +91,39 @@ fun ExplorerView(
                     color = primaryColor
                 )
 
+                // House pressables (Fold 6 round 4). These were Material `Button`s wearing a border
+                // and a 10-20% tinted `containerColor` -- which still brought Material's ripple,
+                // elevation, minimum height, content padding and fully-rounded shape. The SAVE one
+                // was worse: a SOLID phosphor fill with CRT-black text, the only filled button in
+                // the OS, and the house language is border-and-ground everywhere else.
                 Row {
                     if (!viewModel.isEditingFile) {
-                        Button(
-                            onClick = { viewModel.isEditingFile = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = primaryColor.copy(alpha = 0.2f)),
-                            border = BorderStroke(1.dp, primaryColor)
-                        ) {
-                            Text("EDIT", color = primaryColor, fontSize = 11.sp, fontFamily = Fonts.ChakraPetch)
-                        }
+                        QuantumButton(
+                            "EDIT", primaryColor, dimColor, Fonts.ChakraPetch,
+                        ) { viewModel.isEditingFile = true }
                         Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                viewModel.triggerDeepDecrypt(currentSelected, viewModel.fileContentText)
-                                onDecryptRequested()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = primaryColor.copy(alpha = 0.2f)),
-                            border = BorderStroke(1.dp, primaryColor)
+                        QuantumButton(
+                            "DECRYPT AI", primaryColor, dimColor, Fonts.ChakraPetch,
                         ) {
-                            Text("DECRYPT AI", color = primaryColor, fontSize = 11.sp, fontFamily = Fonts.ChakraPetch)
+                            viewModel.triggerDeepDecrypt(currentSelected, viewModel.fileContentText)
+                            onDecryptRequested()
                         }
                     } else {
-                        Button(
-                            onClick = {
-                                viewModel.saveFileEdits(currentSelected, viewModel.fileContentText)
-                                viewModel.isEditingFile = false
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = primaryColor),
-                            border = BorderStroke(1.dp, primaryColor)
+                        // SAVE is the committing action, so it takes the bracket emphasis the house
+                        // uses for "this is the one" rather than a solid fill.
+                        QuantumButton(
+                            "SAVE", primaryColor, dimColor, Fonts.ChakraPetch, bracketed = true,
                         ) {
-                            Text("SAVE", color = Phosphor.Crt, fontSize = 11.sp, fontFamily = Fonts.ChakraPetch)
+                            viewModel.saveFileEdits(currentSelected, viewModel.fileContentText)
+                            viewModel.isEditingFile = false
                         }
                         Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                viewModel.openFile(currentSelected) // Reload.
-                                viewModel.isEditingFile = false
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
-                            border = BorderStroke(1.dp, dimColor)
+                        QuantumButton(
+                            "ABORT", primaryColor, dimColor, Fonts.ChakraPetch,
+                            emphasis = ButtonEmphasis.SECONDARY,
                         ) {
-                            Text("ABORT", color = dimColor, fontSize = 11.sp, fontFamily = Fonts.ChakraPetch)
+                            viewModel.openFile(currentSelected) // Reload.
+                            viewModel.isEditingFile = false
                         }
                     }
                 }
@@ -147,22 +139,21 @@ fun ExplorerView(
                 border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.5f))
             ) {
                 if (viewModel.isEditingFile) {
-                    OutlinedTextField(
+                    // Was an OutlinedTextField with both border colours forced to Transparent and
+                    // five colour overrides -- i.e. a Material control being argued out of looking
+                    // like one, and still keeping its own minimum height and content padding. The
+                    // panel it sits in already draws the border. BasicTextField is what was wanted.
+                    BasicTextField(
                         value = viewModel.fileContentText,
                         onValueChange = { viewModel.fileContentText = it },
                         textStyle = androidx.compose.ui.text.TextStyle(
                             fontFamily = Fonts.ChakraPetch,
                             fontSize = 13.sp,
-                            color = primaryColor
+                            color = primaryColor,
+                            lineHeight = 20.sp
                         ),
-                        modifier = Modifier.fillMaxSize(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Color.Transparent,
-                            unfocusedBorderColor = Color.Transparent,
-                            cursorColor = primaryColor,
-                            focusedTextColor = primaryColor,
-                            unfocusedTextColor = primaryColor
-                        )
+                        cursorBrush = SolidColor(primaryColor),
+                        modifier = Modifier.fillMaxSize().padding(16.dp),
                     )
                 } else {
                     LazyColumn(modifier = Modifier.padding(16.dp)) {
@@ -198,7 +189,15 @@ fun ExplorerView(
                 )
 
                 if (path.isNotEmpty()) {
-                    TextButton(onClick = { viewModel.navigateUp() }) {
+                    // Was a Material TextButton: ripple, its own 48dp minimum height and its
+                    // own content padding, none of which the rest of this header row uses.
+                    Box(
+                        Modifier
+                            .clickable(indication = null, interactionSource = null) {
+                                viewModel.navigateUp()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
                         GlyphLabel(
                             Glyph.Back, "UP", primaryColor, Fonts.ChakraPetch,
                             fontSize = 11.sp, iconSize = 11.dp, trailing = true,
@@ -251,23 +250,20 @@ fun ExplorerView(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Button(
+                QuantumButton(
+                    "NEW SECTOR", primaryColor, dimColor, Fonts.ChakraPetch,
+                    glyph = Glyph.Folder,
+                    modifier = Modifier.weight(1f),
+                    fontSize = 12.sp,
                     onClick = onNewDirClick,
+                )
+                QuantumButton(
+                    "ALLOCATE FILE", primaryColor, dimColor, Fonts.ChakraPetch,
+                    glyph = Glyph.FileDoc,
                     modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = primaryColor.copy(alpha = 0.1f)),
-                    border = BorderStroke(1.dp, primaryColor)
-                ) {
-                    Text("NEW SECTOR", color = primaryColor, fontFamily = Fonts.ChakraPetch, fontSize = 12.sp)
-                }
-
-                Button(
+                    fontSize = 12.sp,
                     onClick = onNewFileClick,
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = primaryColor.copy(alpha = 0.1f)),
-                    border = BorderStroke(1.dp, primaryColor)
-                ) {
-                    Text("ALLOCATE FILE", color = primaryColor, fontFamily = Fonts.ChakraPetch, fontSize = 12.sp)
-                }
+                )
             }
         }
     }
@@ -293,7 +289,8 @@ fun FileGridCard(
             ),
         color = Phosphor.Crt,
         border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.4f)),
-        shape = RoundedCornerShape(8.dp)
+        // 8dp rounded was the roundest shape in the OS; the house corner is a 4dp CUT.
+        shape = CutCornerShape(4.dp)
     ) {
         Column(
             modifier = Modifier.padding(10.dp),

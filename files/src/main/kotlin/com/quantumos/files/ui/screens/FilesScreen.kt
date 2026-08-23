@@ -12,13 +12,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +32,13 @@ import com.quantumos.appshell.Phosphor
 import com.quantumos.appshell.QuantumIcon
 import com.quantumos.files.viewmodel.FileExplorerViewModel
 import com.quantumos.files.viewmodel.FileItem
+import com.quantumos.appshell.QuantumDialog
+import com.quantumos.appshell.QuantumTextField
+import com.quantumos.appshell.ButtonEmphasis
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.CutCornerShape
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 
 /*
  * FilesScreen -- the FILES module's own top-level content, hosted inside AppShell's content slot.
@@ -68,6 +71,11 @@ fun FilesScreen(
     var inputFileName by remember { mutableStateOf("") }
     var inputFileContent by remember { mutableStateOf("") }
 
+    // Box, not a bare Column: the dialogs below are IN-TREE overlays now rather than Material
+    // AlertDialogs, and an overlay declared as a sibling of a Column would be laid out in the column
+    // flow instead of on top of it. See QuantumDialog's own note on why they are not platform
+    // Dialog windows -- a second window escapes the CRT treatment and the field-unit display.
+    Box(Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -198,6 +206,7 @@ fun FilesScreen(
             onDismiss = { showDeleteConfirmDialog = false }
         )
     }
+    }
 }
 
 @Composable
@@ -211,11 +220,14 @@ fun ChannelTabButton(
     val alpha = if (isActive) 1f else 0.5f
     val background = if (isActive) color.copy(alpha = 0.15f) else Color.Transparent
 
-    Surface(
-        onClick = onClick,
-        color = background,
-        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-        shape = RoundedCornerShape(4.dp)
+    // Was a Material `Surface(onClick, shape = RoundedCornerShape(4.dp))`: a rounded pill that also
+    // brought Material's ripple. CutCornerShape and no indication -- the tab's own lit/unlit state is
+    // the feedback, and a ripple is interpolated motion on a stepped-motion OS.
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .background(background, CutCornerShape(4.dp))
+            .clickable(indication = null, interactionSource = null) { onClick() }
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -232,7 +244,20 @@ fun ChannelTabButton(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/*
+ * FILES's three modals, rebuilt on the house `QuantumDialog` (Fold 6 round 4).
+ *
+ * They were Material3 `AlertDialog`s, which `CLAUDE.md` rules out by name -- "No Material-default
+ * app bars/FABs/dialogs". Recolouring one with `containerColor = Phosphor.Crt` does not make it
+ * house: it keeps Material's rounded container, its 24dp shape, its own title/text/button slots and
+ * typographic scale, and -- the part that actually mattered -- it opens a REAL PLATFORM WINDOW, so
+ * it renders outside the CRT falloff and outside `engageFieldUnitDisplay()`. That is the same class
+ * of defect as the system bars the first hardware pass found on every surface.
+ *
+ * Their text fields were Material `OutlinedTextField`s: rounded outline, plus a label that ANIMATES
+ * from placeholder into a notch in the border. An animating label is interpolated motion on an idle
+ * control, which the house style rules out twice over.
+ */
 @Composable
 private fun NewDirDialog(
     themeColor: Color,
@@ -242,40 +267,32 @@ private fun NewDirDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("ALLOCATE SUB-SECTOR", color = themeColor, fontFamily = Fonts.ChakraPetch) },
-        text = {
-            OutlinedTextField(
+    QuantumDialog(
+        title = "ALLOCATE SUB-SECTOR",
+        color = themeColor,
+        dimColor = dimColor,
+        font = Fonts.ChakraPetch,
+        content = {
+            QuantumTextField(
                 value = name,
                 onValueChange = onNameChange,
-                label = { Text("Directory Name", color = dimColor) },
-                textStyle = TextStyle(color = themeColor, fontFamily = Fonts.ChakraPetch),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = themeColor,
-                    unfocusedBorderColor = dimColor,
-                    cursorColor = themeColor,
-                    focusedTextColor = themeColor,
-                    unfocusedTextColor = themeColor
-                )
+                color = themeColor,
+                dimColor = dimColor,
+                font = Fonts.ChakraPetch,
+                label = "DIRECTORY NAME",
+                placeholder = "sub-sector",
             )
         },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text("ALLOCATE", color = themeColor, fontFamily = Fonts.ChakraPetch)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("ABORT", color = dimColor, fontFamily = Fonts.ChakraPetch)
-            }
-        },
-        containerColor = Phosphor.Crt,
-        modifier = Modifier.border(1.dp, themeColor)
+        actions = {
+            Action("ABORT", themeColor, dimColor, Fonts.ChakraPetch, ButtonEmphasis.SECONDARY) { onDismiss() }
+            Action(
+                "ALLOCATE", themeColor, dimColor, Fonts.ChakraPetch,
+                enabled = name.isNotBlank(),
+            ) { onConfirm() }
+        }
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NewFileDialog(
     themeColor: Color,
@@ -287,56 +304,45 @@ private fun NewFileDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("ALLOCATE LOG ARCHIVE", color = themeColor, fontFamily = Fonts.ChakraPetch) },
-        text = {
+    QuantumDialog(
+        title = "ALLOCATE LOG ARCHIVE",
+        color = themeColor,
+        dimColor = dimColor,
+        font = Fonts.ChakraPetch,
+        content = {
             Column {
-                OutlinedTextField(
+                QuantumTextField(
                     value = name,
                     onValueChange = onNameChange,
-                    label = { Text("File Name (e.g. log.txt)", color = dimColor) },
-                    textStyle = TextStyle(color = themeColor, fontFamily = Fonts.ChakraPetch),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = themeColor,
-                        unfocusedBorderColor = dimColor,
-                        cursorColor = themeColor,
-                        focusedTextColor = themeColor,
-                        unfocusedTextColor = themeColor
-                    )
+                    color = themeColor,
+                    dimColor = dimColor,
+                    font = Fonts.ChakraPetch,
+                    label = "FILE NAME",
+                    placeholder = "log.txt",
                 )
-                OutlinedTextField(
+                Spacer(Modifier.height(10.dp))
+                QuantumTextField(
                     value = content,
                     onValueChange = onContentChange,
-                    label = { Text("File Content Data", color = dimColor) },
-                    textStyle = TextStyle(color = themeColor, fontFamily = Fonts.ChakraPetch),
-                    modifier = Modifier.height(120.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = themeColor,
-                        unfocusedBorderColor = dimColor,
-                        cursorColor = themeColor,
-                        focusedTextColor = themeColor,
-                        unfocusedTextColor = themeColor
-                    )
+                    color = themeColor,
+                    dimColor = dimColor,
+                    font = Fonts.ChakraPetch,
+                    label = "ARCHIVE DATA",
+                    singleLine = false,
+                    minHeight = 100.dp,
                 )
             }
         },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text("ALLOCATE", color = themeColor, fontFamily = Fonts.ChakraPetch)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("ABORT", color = dimColor, fontFamily = Fonts.ChakraPetch)
-            }
-        },
-        containerColor = Phosphor.Crt,
-        modifier = Modifier.border(1.dp, themeColor)
+        actions = {
+            Action("ABORT", themeColor, dimColor, Fonts.ChakraPetch, ButtonEmphasis.SECONDARY) { onDismiss() }
+            Action(
+                "ALLOCATE", themeColor, dimColor, Fonts.ChakraPetch,
+                enabled = name.isNotBlank(),
+            ) { onConfirm() }
+        }
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DeleteConfirmDialog(
     dimColor: Color,
@@ -344,27 +350,18 @@ private fun DeleteConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("PURGE SECTOR CONFIRMATION", color = Phosphor.Warn, fontFamily = Fonts.ChakraPetch) },
-        text = {
-            Text(
-                text = "Are you sure you want to permanently erase '$fileName' from sector memory?",
-                color = Phosphor.Warn,
-                fontFamily = Fonts.ChakraPetch
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text("PURGE", color = Phosphor.Warn, fontFamily = Fonts.ChakraPetch)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("ABORT", color = dimColor, fontFamily = Fonts.ChakraPetch)
-            }
-        },
-        containerColor = Phosphor.Crt,
-        modifier = Modifier.border(1.dp, Phosphor.Warn)
+    // The destructive action is the ONLY thing on --warn here. The old version painted the title,
+    // the body text and the confirm button all warn-red, which spends the alert colour on prose and
+    // leaves nothing louder for the button that actually erases something.
+    QuantumDialog(
+        title = "PURGE SECTOR",
+        color = Phosphor.Warn,
+        dimColor = dimColor,
+        font = Fonts.ChakraPetch,
+        message = "PERMANENTLY ERASE '$fileName' FROM SECTOR MEMORY? THIS CANNOT BE UNDONE.",
+        actions = {
+            Action("ABORT", Phosphor.Warn, dimColor, Fonts.ChakraPetch, ButtonEmphasis.SECONDARY) { onDismiss() }
+            Action("PURGE", Phosphor.Warn, dimColor, Fonts.ChakraPetch, ButtonEmphasis.WARN) { onConfirm() }
+        }
     )
 }

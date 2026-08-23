@@ -33,10 +33,9 @@ class QuarkAiAssistBridge(private val brain: QuarkOnDeviceBrain) : AiAssistBridg
     private fun unavailableReason(state: BrainReadyState): String = when (state) {
         is BrainReadyState.Idle ->
             "QUARK BRAIN NOT ACQUIRED — open the QUARK assistant and acquire her neural weights first."
-        is BrainReadyState.Downloading -> "QUARK BRAIN ACQUIRING WEIGHTS — try again shortly."
-        is BrainReadyState.NoNetwork -> "QUARK BRAIN OFFLINE — no network to acquire weights."
+        is BrainReadyState.Transferring -> "QUARK BRAIN TRANSFERRING WEIGHTS — try again shortly."
         is BrainReadyState.Err -> "QUARK BRAIN ERROR — ${state.message}"
-        is BrainReadyState.Loading, is BrainReadyState.Downloaded -> "QUARK BRAIN LOADING — try again shortly."
+        is BrainReadyState.Loading, is BrainReadyState.Present -> "QUARK BRAIN LOADING — try again shortly."
         is BrainReadyState.Loaded -> "QUARK BRAIN LOAD FAILED — try again."
     }
 }

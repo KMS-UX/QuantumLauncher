@@ -1,10 +1,6 @@
 package com.quantumos.radio.ui.components
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -20,19 +16,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CutCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,6 +34,8 @@ import com.quantumos.appshell.Glyph
 import com.quantumos.appshell.Phosphor
 import com.quantumos.appshell.QuantumIcon
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.rotate
+import kotlinx.coroutines.delay
 
 /*
  * RADIO's own local "vitals" quick-actions console -- the same shape as the standalone app's
@@ -61,48 +56,31 @@ fun AtomMark(
     isExpanded: Boolean,
     modifier: Modifier = Modifier
 ) {
-    // Fix (Core Apps Fix-Pass): the standalone app used a bouncy spring here, which violates the
-    // house style's stepped/non-bouncy motion language. Cleaner, non-bouncy settle instead.
-    val rotationAngle by animateFloatAsState(
-        targetValue = if (isExpanded) 360f else 0f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
-        label = "atomRotation"
-    )
-
-    Canvas(
-        modifier = modifier
-            .size(24.dp)
-            .graphicsLayer(rotationZ = rotationAngle)
-    ) {
-        val strokeWidth = 1.5.dp.toPx()
-
-        // Nucleus core
-        drawCircle(color = color, radius = 4.dp.toPx())
-
-        // Orbit Path A
-        withTransform({
-            rotate(45f)
-        }) {
-            drawOval(
-                color = color.copy(alpha = 0.5f),
-                style = Stroke(width = strokeWidth),
-                topLeft = Offset(x = size.width / 2 - 11.dp.toPx(), y = size.height / 2 - 4.dp.toPx()),
-                size = Size(22.dp.toPx(), 8.dp.toPx())
-            )
-        }
-
-        // Orbit Path B
-        withTransform({
-            rotate(-45f)
-        }) {
-            drawOval(
-                color = color.copy(alpha = 0.5f),
-                style = Stroke(width = strokeWidth),
-                topLeft = Offset(x = size.width / 2 - 11.dp.toPx(), y = size.height / 2 - 4.dp.toPx()),
-                size = Size(22.dp.toPx(), 8.dp.toPx())
-            )
+    // Fold 6 round 4 (Director): "the atom icon on the vitality panel button does not align with
+    // that on the launcher main screen -- swap."
+    //
+    // It did not align because it was not the same mark. This was a bespoke Canvas atom ported
+    // wholesale from the standalone radio app -- a filled nucleus plus two 45/-45 ovals -- while
+    // HOME's Vitality pull draws the shared house `Glyph.Atom`. Two hand-drawn atoms for one brand
+    // mark. The local drawing is deleted; this now calls the same single-source glyph HOME does,
+    // so it retints from the active hue through exactly one code path.
+    //
+    // The motion is matched too: the launcher's mark is a STEPPED spin (four discrete quarter-turn
+    // clicks on open, then static), which is the house language. This used a bouncy-damped
+    // animateFloatAsState -- interpolated motion, the thing the style rules out.
+    var spin by remember { mutableStateOf(0f) }
+    LaunchedEffect(isExpanded) {
+        if (isExpanded) {
+            for (a in listOf(90f, 180f, 270f, 360f)) { spin = a; delay(45) }
+            spin = 0f
         }
     }
+    QuantumIcon(
+        Glyph.Atom,
+        tint = color,
+        modifier = modifier.rotate(spin),
+        size = 22.dp,
+    )
 }
 
 @Composable

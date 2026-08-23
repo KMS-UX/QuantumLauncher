@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.border
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,7 +73,8 @@ import com.quantumos.quarkavatar.ui.QuarkProjection
 import com.quantumos.core.ScriptedResponse
 import com.quantumos.core.SoundCue
 import com.quantumos.quarkbrain.BrainReadyState
-import com.quantumos.quarkbrain.QuarkModelConfig
+import com.quantumos.quarkbrain.QuarkModel
+import com.quantumos.quarkbrain.QuarkModelCatalog
 import com.quantumos.appshell.Fonts
 import com.quantumos.appshell.Glyph
 import com.quantumos.appshell.Phosphor
@@ -199,12 +202,19 @@ class QuarkAssistantActivity : ComponentActivity() {
             val onDeviceBrain = QuantumRuntime.onDeviceBrain()
             val brainReadyState by onDeviceBrain.state.collectAsState()
             val brainLoaded = brainReadyState is BrainReadyState.Loaded
+            val activeModel by onDeviceBrain.activeModel.collectAsState()
+            val installedModels by onDeviceBrain.installed.collectAsState()
+            val customLabel by onDeviceBrain.customLabel.collectAsState()
 
             // File picker — lets the Operator select a model from any location on the device
             // (Downloads, Files app, etc.) without needing adb or a computer.
+            //
+            // The slot the picker is filling. The picker is launched from a per-slot row now, and the
+            // result callback cannot see which row was tapped, so the target is parked here first.
+            var importTarget by remember { mutableStateOf(QuarkModelCatalog.default) }
             val pickFileLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenDocument()
-            ) { uri: Uri? -> uri?.let { onDeviceBrain.importFromUri(it) } }
+            ) { uri: Uri? -> uri?.let { onDeviceBrain.importFromUri(it, importTarget) } }
 
             // Voice identity + QUARK-H2 model import — engineering controls, reachable via the same
             // hidden diagnostics panel regardless of kill-switch state (voice and the brain are
@@ -227,9 +237,15 @@ class QuarkAssistantActivity : ComponentActivity() {
                     onDeviceBrain.loadModel()
                 }
             }
+            // Close a force-opened weights panel once the brain actually comes up, so a successful
+            // re-import returns the Operator to the conversation instead of leaving them on the
+            // panel wondering whether it took. Keyed on brainLoaded, so opening MANAGE WEIGHTS while
+            // she is ALREADY loaded does not immediately slam it shut -- the key has not changed.
+            LaunchedEffect(brainLoaded) { if (brainLoaded) forceAcquisition = false }
+
             // Auto-load after a successful download or import.
             LaunchedEffect(brainReadyState) {
-                if (brainReadyState is BrainReadyState.Downloaded) {
+                if (brainReadyState is BrainReadyState.Present) {
                     onDeviceBrain.loadModel()
                 }
             }
@@ -360,6 +376,9 @@ class QuarkAssistantActivity : ComponentActivity() {
                         if (quarkConfigOpen) {
                             QuarkConfigPanel(
                                 brainLoaded = brainLoaded,
+                                activeModelLabel = if (activeModel.id == QuarkModelCatalog.CUSTOM.id &&
+                                    customLabel.isNotBlank()
+                                ) customLabel.uppercase() else activeModel.displayName,
                                 killSwitchActive = killSwitchActive,
                                 voiceOn = voiceOn,
                                 isH2 = voiceId == QuantumRuntime.VoiceIdentity.QUARK_H2,
@@ -404,14 +423,47 @@ class QuarkAssistantActivity : ComponentActivity() {
                             // Nothing. Deliberately not a placeholder or a hint: a holstered QUARK
                             // is the whole screen, and the DEPLOY control in the header is the way
                             // back.
-                        } else if (!killSwitchActive && (!brainLoaded || forceAcquisition)) {
+                        } else if ((!brainLoaded && !killSwitchActive) || forceAcquisition) {
+                            // Fold 6 round 4 -- this guard was `!killSwitchActive && (!brainLoaded
+                            // || forceAcquisition)`, and that is the whole "MANAGE WEIGHTS does not
+                            // work / I can never get the model prompt back" report.
+                            //
+                            // CONTINUE OFFLINE ("skip") engages the kill switch. The kill switch was
+                            // ALSO the outer conjunct of the only condition that shows this panel.
+                            // So skipping once latched the door shut: `forceAcquisition` sits inside
+                            // the parentheses and could never overrule a `!killSwitchActive` that had
+                            // already gone false. MANAGE WEIGHTS set a flag the guard outvoted.
+                            //
+                            // `forceAcquisition` is now an explicit override, outside the kill-switch
+                            // term: the Operator asking for this panel always gets it. Nothing is
+                            // persisted, so the reason it never came back on its own is that
+                            // QuantumRuntime is a process singleton and the launcher process is the
+                            // HOME app -- it effectively never dies, so the flag never reset.
                             ModelAcquisitionPanel(
                                 readyState = brainReadyState,
+                                brainLoaded = brainLoaded,
+                                // A way OUT, and the second half of the same bug: `forceAcquisition`
+                                // was set to true by MANAGE WEIGHTS and never set back to false
+                                // anywhere in the file. Even once the guard let the panel open, it
+                                // would then have been the only thing the Operator could see --
+                                // no conversation, no rail, no return. Offered only when there is
+                                // somewhere to return TO.
+                                onDismiss = if (forceAcquisition) ({ forceAcquisition = false }) else null,
                                 color = color, dimColor = dimColor, font = font,
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                                onAcquire = { onDeviceBrain.downloadModel() },
-                                onImport = { onDeviceBrain.importFromExternal() },
-                                onPickFile = { pickFileLauncher.launch(arrayOf("*/*")) },
+                                activeModel = activeModel,
+                                installedModels = installedModels,
+                                customLabel = customLabel,
+                                onSelectModel = { model ->
+                                    onDeviceBrain.setActiveModel(model)
+                                    scope.launch { onDeviceBrain.loadModel() }
+                                },
+                                onImport = { model -> onDeviceBrain.importFromExternal(model) },
+                                onPickFile = { model ->
+                                    importTarget = model
+                                    pickFileLauncher.launch(arrayOf("*/*"))
+                                },
+                                onDelete = { model -> onDeviceBrain.deleteModel(model) },
                                 onContinueOffline = {
                                     // Honest, in-character acknowledgement of the limited state — never
                                     // a dead UI (brief §3). Reuses the kill switch's own scripted-only
@@ -600,27 +652,41 @@ private fun ModelAcquisitionPanel(
     dimColor: Color,
     font: FontFamily,
     modifier: Modifier = Modifier,
-    onAcquire: () -> Unit,
-    onImport: () -> Unit,
-    onPickFile: () -> Unit,
+    brainLoaded: Boolean = false,
+    activeModel: QuarkModel,
+    installedModels: Set<String>,
+    customLabel: String,
+    onDismiss: (() -> Unit)? = null,
+    onSelectModel: (QuarkModel) -> Unit,
+    onImport: (QuarkModel) -> Unit,
+    onPickFile: (QuarkModel) -> Unit,
+    onDelete: (QuarkModel) -> Unit,
     onContinueOffline: () -> Unit
 ) {
+    val busy = readyState is BrainReadyState.Transferring || readyState is BrainReadyState.Loading
+
     Column(
-        modifier = modifier.padding(vertical = 8.dp),
+        modifier = modifier.verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // --- consent-forward header ---
+        // The header can no longer assume the weights are absent -- this screen is reachable on
+        // demand now, not only on first run, so opened with a healthy brain it would otherwise have
+        // announced that her weights are "not yet on this device" while she was answering.
         Text(
-            "ACQUIRING QUARK",
+            if (brainLoaded) "QUARK WEIGHTS" else "ACQUIRING QUARK",
             color = color, fontFamily = font, fontSize = 14.sp, fontWeight = FontWeight.Bold
         )
         Text(
-            "HER NEURAL WEIGHTS ARE NOT YET ON THIS DEVICE (GEMMA 4 · E2B-IT · ~2.6 GB · LITERTLM). " +
-            "NOTHING DOWNLOADS WITHOUT YOUR TAP BELOW.",
+            if (brainLoaded)
+                "SELECT A SET TO RUN HER ON. INSTALLED SETS STAY ON THE DEVICE, SO SWITCHING BACK " +
+                "COSTS NOTHING."
+            else
+                "HER NEURAL WEIGHTS ARE NOT YET ON THIS DEVICE. NOTHING IS TRANSFERRED WITHOUT " +
+                "YOUR TAP BELOW.",
             color = dimColor, fontFamily = font, fontSize = 11.sp
         )
 
-        // --- status block ---
+        // --- live status block ---
         Box(
             Modifier
                 .fillMaxWidth()
@@ -630,31 +696,26 @@ private fun ModelAcquisitionPanel(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (readyState) {
                     is BrainReadyState.Idle -> {
-                        Text("WEIGHTS NOT PRESENT", color = color, fontFamily = font, fontSize = 12.sp)
                         Text(
-                            "Tap ACQUIRE WEIGHTS to download, or PICK FILE to import what you already " +
-                            "have:\ngemma-4-E2B-it.litertlm\n" +
-                            // "//" not an arrow: this is prose, not a control, and the house
-                            // microcopy already uses // as its separator everywhere else. An icon
-                            // here would be wrong; a font-fallback arrow was merely fragile.
-                            "Source: HuggingFace // google/gemma-4-E2B-it",
+                            if (installedModels.isEmpty()) "NO WEIGHTS PRESENT" else "STANDING BY",
+                            color = color, fontFamily = font, fontSize = 12.sp
+                        )
+                        Text(
+                            "PICK FILE browses the device for a .litertlm set. Nothing leaves this " +
+                            "unit and nothing is fetched from the network.",
                             color = dimColor, fontFamily = font, fontSize = 11.sp
                         )
                     }
-                    is BrainReadyState.Downloading -> {
+                    is BrainReadyState.Transferring -> {
                         val pct = (readyState.fraction * 100).toInt()
                         val mbRead = readyState.bytesRead / (1024 * 1024)
                         val mbTotal = readyState.total / (1024 * 1024)
-                        Text("ACQUIRING QUARK — $pct%", color = color, fontFamily = font, fontSize = 12.sp)
-                        // Discrete phosphor progress bar — 20 segments, stepped not smooth.
-                        // Was built from "█"/"░" block characters, i.e. a bar whose segment shape,
-                        // width and gap were all decided by whichever font the device fell back to.
-                        // SegmentedGauge is the house renderer for exactly this and is already
-                        // shared by the Vitality panel and SIGNAL's link gauges.
-                        val filled = (readyState.fraction * 20).toInt().coerceIn(0, 20)
+                        Text("TRANSFERRING WEIGHTS — $pct%", color = color, fontFamily = font, fontSize = 12.sp)
+                        // Discrete phosphor progress -- SegmentedGauge is the house renderer for this
+                        // and is already shared by the Vitality panel and SIGNAL's link gauges.
                         SegmentedGauge(
                             label = "TRANSFER",
-                            filled = filled,
+                            filled = (readyState.fraction * 20).toInt().coerceIn(0, 20),
                             total = 20,
                             value = "$pct%",
                             color = color, dimColor = dimColor, font = font,
@@ -662,8 +723,8 @@ private fun ModelAcquisitionPanel(
                         Text("$mbRead MB / $mbTotal MB TRANSFERRED", color = dimColor, fontFamily = font, fontSize = 11.sp)
                         Text("PLEASE STANDBY", color = dimColor, fontFamily = font, fontSize = 11.sp)
                     }
-                    is BrainReadyState.Downloaded -> {
-                        Text("WEIGHTS ACQUIRED // LOADING MODEL", color = color, fontFamily = font, fontSize = 12.sp)
+                    is BrainReadyState.Present -> {
+                        Text("WEIGHTS PRESENT // LOADING", color = color, fontFamily = font, fontSize = 12.sp)
                         Text("PLEASE STANDBY — INITIALISING INFERENCE ENGINE", color = dimColor, fontFamily = font, fontSize = 11.sp)
                     }
                     is BrainReadyState.Loading -> {
@@ -671,18 +732,7 @@ private fun ModelAcquisitionPanel(
                         Text("PLEASE STANDBY — THIS TAKES ~10 S ON FIRST LOAD", color = dimColor, fontFamily = font, fontSize = 11.sp)
                     }
                     is BrainReadyState.Loaded -> {
-                        // Should not normally be visible (parent hides this panel when loaded).
                         Text("WEIGHTS LOADED // ONLINE", color = color, fontFamily = font, fontSize = 12.sp)
-                    }
-                    is BrainReadyState.NoNetwork -> {
-                        Text("NO NETWORK // CANNOT DOWNLOAD", color = Phosphor.Warn, fontFamily = font, fontSize = 12.sp)
-                        Text(
-                            "Side-load alternative:\n" +
-                            "adb push ${QuarkModelConfig.MODEL_FILENAME}\n" +
-                            "  /sdcard/Android/data/com.quantumos.shell/files/\n" +
-                            "then tap IMPORT FILE below, or CONTINUE OFFLINE for now.",
-                            color = dimColor, fontFamily = font, fontSize = 11.sp
-                        )
                     }
                     is BrainReadyState.Err -> {
                         Text("ACQUISITION ERROR", color = Phosphor.Warn, fontFamily = font, fontSize = 12.sp)
@@ -692,62 +742,30 @@ private fun ModelAcquisitionPanel(
             }
         }
 
-        // --- action rail ---
-        val acquiring = readyState is BrainReadyState.Downloading || readyState is BrainReadyState.Loading
-        // ACQUIRE WEIGHTS — full width (URL download, requires DOWNLOAD_URL to be set)
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .border(BorderStroke(1.dp, if (acquiring) dimColor else color))
-                .clickable(enabled = !acquiring) { onAcquire() }
-                .padding(vertical = 14.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                "ACQUIRE WEIGHTS",
-                color = if (acquiring) dimColor else color,
-                fontFamily = font, fontSize = 11.sp, fontWeight = FontWeight.Bold
+        // --- the catalogue: one row per slot ---
+        Text("// WEIGHT SETS", color = dimColor, fontFamily = font, fontSize = 11.sp)
+        QuarkModelCatalog.all.forEach { model ->
+            ModelSlotRow(
+                model = model,
+                isActive = model.id == activeModel.id,
+                isInstalled = model.id in installedModels,
+                customLabel = customLabel,
+                busy = busy,
+                color = color, dimColor = dimColor, font = font,
+                onSelect = { onSelectModel(model) },
+                onPickFile = { onPickFile(model) },
+                onImport = { onImport(model) },
+                onDelete = { onDelete(model) },
             )
         }
-        // PICK FILE | IMPORT FILE — local transfer options side by side
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                Modifier
-                    .weight(1f)
-                    .border(BorderStroke(1.dp, if (acquiring) dimColor else color))
-                    .clickable(enabled = !acquiring) { onPickFile() }
-                    .padding(vertical = 14.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    "PICK FILE",
-                    color = if (acquiring) dimColor else color,
-                    fontFamily = font, fontSize = 11.sp, fontWeight = FontWeight.Bold
-                )
-            }
-            Box(
-                Modifier
-                    .weight(1f)
-                    .border(BorderStroke(1.dp, if (acquiring) dimColor else color))
-                    .clickable(enabled = !acquiring) { onImport() }
-                    .padding(vertical = 14.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    "IMPORT FILE",
-                    color = if (acquiring) dimColor else color,
-                    fontFamily = font, fontSize = 11.sp, fontWeight = FontWeight.Bold
-                )
-            }
-        }
-        // CONTINUE OFFLINE (LIMITED) — the honest fallback (brief §3): never a dead UI. Disabled
-        // mid-transfer same as the other actions; always available otherwise, including on error/
-        // no-network, so a declined or failed acquisition never strands the Operator.
+
+        // CONTINUE OFFLINE -- available except mid-transfer, so a declined or failed acquisition
+        // never strands the Operator.
         Box(
             Modifier
                 .fillMaxWidth()
-                .border(BorderStroke(1.dp, if (acquiring) dimColor else dimColor))
-                .clickable(enabled = !acquiring) { onContinueOffline() }
+                .border(BorderStroke(1.dp, dimColor))
+                .clickable(enabled = !busy) { onContinueOffline() }
                 .padding(vertical = 12.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -758,10 +776,124 @@ private fun ModelAcquisitionPanel(
             )
         }
 
+        // RETURN -- only when the screen was opened on demand, i.e. there is a conversation behind
+        // it. On genuine first run there is nothing to go back to and CONTINUE OFFLINE is the exit.
+        if (onDismiss != null) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .border(BorderStroke(1.dp, color))
+                    .clickable(enabled = !busy) { onDismiss() }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "[ RETURN ]",
+                    color = color,
+                    fontFamily = font, fontSize = 11.sp, fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
         Spacer(Modifier.height(4.dp))
         Text(
-            "PICK FILE: browse device · IMPORT FILE: reads adb push path",
+            "PICK FILE: browse device · IMPORT: reads the adb push path for that set",
             color = dimColor, fontFamily = font, fontSize = 10.sp
+        )
+    }
+}
+
+/*
+ * One catalogue slot.
+ *
+ * The controls a row offers depend entirely on its state, because offering all of them always is how
+ * the old panel ended up advertising an ACQUIRE button that could never succeed:
+ *   - installed + active  -> ACTIVE marker, and DELETE
+ *   - installed, not active -> [ SELECT ] (this is the instant switch), and DELETE
+ *   - not installed       -> PICK FILE | IMPORT
+ */
+@Composable
+private fun ModelSlotRow(
+    model: QuarkModel,
+    isActive: Boolean,
+    isInstalled: Boolean,
+    customLabel: String,
+    busy: Boolean,
+    color: Color,
+    dimColor: Color,
+    font: FontFamily,
+    onSelect: () -> Unit,
+    onPickFile: () -> Unit,
+    onImport: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val edge = if (isActive) color else dimColor
+    val title = if (model.id == QuarkModelCatalog.CUSTOM.id && customLabel.isNotBlank())
+        customLabel.uppercase() else model.displayName
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .border(BorderStroke(1.dp, edge))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = edge, fontFamily = font, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Text(
+                when {
+                    isActive && isInstalled -> "ACTIVE"
+                    isInstalled -> "INSTALLED"
+                    else -> "ABSENT"
+                },
+                color = if (isActive && isInstalled) color else dimColor,
+                fontFamily = font, fontSize = 10.sp
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            // Approx size only means anything for a set the catalogue actually knows; the open slot
+            // is whatever gets imported into it, so claiming a figure there would be invention.
+            if (model.approxBytes > 0L)
+                model.note + " · ~" + (model.approxBytes / (1024 * 1024 * 1024)).toString() + " GB"
+            else model.note,
+            color = dimColor, fontFamily = font, fontSize = 10.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (isInstalled) {
+                if (!isActive) {
+                    SlotAction("[ SELECT ]", color, font, !busy, Modifier.weight(1f), onSelect)
+                }
+                SlotAction("DELETE", Phosphor.Warn, font, !busy, Modifier.weight(1f), onDelete)
+            } else {
+                SlotAction("PICK FILE", color, font, !busy, Modifier.weight(1f), onPickFile)
+                SlotAction("IMPORT", dimColor, font, !busy, Modifier.weight(1f), onImport)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlotAction(
+    label: String,
+    tint: Color,
+    font: FontFamily,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier
+            .border(BorderStroke(1.dp, if (enabled) tint else tint.copy(alpha = 0.4f)))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(vertical = 9.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (enabled) tint else tint.copy(alpha = 0.4f),
+            fontFamily = font, fontSize = 10.sp, fontWeight = FontWeight.Bold
         )
     }
 }
@@ -831,6 +963,7 @@ private const val SCRIM_ALPHA = 0.86f
 @Composable
 private fun QuarkConfigPanel(
     brainLoaded: Boolean,
+    activeModelLabel: String,
     killSwitchActive: Boolean,
     voiceOn: Boolean,
     isH2: Boolean,
@@ -856,7 +989,14 @@ private fun QuarkConfigPanel(
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         ConfigGroup("// MIND", dimColor, font)
-        ConfigRow("WEIGHTS", if (brainLoaded) "ON-DEVICE" else "NOT LOADED", color, dimColor, font)
+        // Names the ACTIVE set rather than reporting a bare on/off. With several sets installable at
+        // once, "ON-DEVICE" would answer a question nobody is asking -- which one is she running is
+        // the one that matters.
+        ConfigRow(
+            "WEIGHTS",
+            if (brainLoaded) activeModelLabel else "NOT LOADED",
+            color, dimColor, font
+        )
         ConfigRow("[ MANAGE WEIGHTS ]", "", color, dimColor, font, onClick = onManageWeights)
         // The kill switch forces free text back onto the Scripted-Line Library even with a healthy
         // brain. `--warn` red when engaged, because a degraded QUARK is a state the Operator must be

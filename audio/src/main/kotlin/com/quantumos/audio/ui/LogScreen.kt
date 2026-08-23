@@ -13,9 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -28,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import com.quantumos.appshell.Fonts
 import com.quantumos.appshell.Phosphor
 import com.quantumos.audio.AudioViewModel
+import com.quantumos.appshell.QuantumButton
 
 /*
  * LOG -- AUDIO's own local system-event stream (distinct from the launcher's own M2 LOG channel,
@@ -54,23 +53,14 @@ fun LogScreen(
                 fontFamily = Fonts.ChakraPetch,
                 fontWeight = FontWeight.Bold
             )
-            Button(
-                onClick = { viewModel.clearLogs() },
-                colors = ButtonDefaults.buttonColors(containerColor = themeColor.copy(alpha = 0.1f)),
-                shape = RoundedCornerShape(4.dp),
-                modifier = Modifier
-                    .height(28.dp)
-                    .border(width = 1.dp, color = themeColor, shape = RoundedCornerShape(4.dp)),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = "PURGE CONSOLE",
-                    color = themeColor,
-                    fontSize = 9.sp,
-                    fontFamily = Fonts.ChakraPetch,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+            // Was a Material Button fighting its own defaults -- a tinted containerColor, a manual
+            // border to draw over it, an explicit height to defeat the 40dp minimum and a
+            // contentPadding override to defeat the content insets. All of that is what the house
+            // pressable simply is.
+            QuantumButton(
+                "PURGE CONSOLE", themeColor, themeColor.copy(alpha = 0.6f), Fonts.ChakraPetch,
+                fontSize = 9.sp,
+            ) { viewModel.clearLogs() }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -79,7 +69,7 @@ fun LogScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .border(width = 1.dp, color = themeColor.copy(alpha = 0.4f), shape = RoundedCornerShape(4.dp))
+                .border(width = 1.dp, color = themeColor.copy(alpha = 0.4f), shape = CutCornerShape(4.dp))
                 .background(Phosphor.Crt)
                 .padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),

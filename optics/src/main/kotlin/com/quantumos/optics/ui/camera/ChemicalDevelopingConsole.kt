@@ -11,7 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,6 +35,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.quantumos.appshell.QuantumButton
+import com.quantumos.appshell.ButtonEmphasis
+import com.quantumos.appshell.Fonts
 
 @Composable
 fun ChemicalDevelopingConsole(
@@ -96,7 +99,7 @@ fun ChemicalDevelopingConsole(
                 .padding(16.dp)
                 .fillMaxWidth(if (isLandscape) 0.88f else 0.94f)
                 .fillMaxHeight(if (isLandscape) 0.88f else 0.92f)
-                .border(2.dp, themeColor, RoundedCornerShape(8.dp))
+                .border(2.dp, themeColor, CutCornerShape(8.dp))
         ) {
             Column(
                 modifier = Modifier
@@ -130,7 +133,7 @@ fun ChemicalDevelopingConsole(
                         fontSize = 8.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
-                            .border(1.dp, themeColor, RoundedCornerShape(2.dp))
+                            .border(1.dp, themeColor, CutCornerShape(2.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
@@ -148,7 +151,7 @@ fun ChemicalDevelopingConsole(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .border(1.dp, themeColor.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+                                .border(1.dp, themeColor.copy(alpha = 0.5f), CutCornerShape(4.dp))
                                 .background(Color.Black)
                                 .padding(8.dp),
                             contentAlignment = Alignment.Center
@@ -217,7 +220,7 @@ fun ChemicalDevelopingConsole(
                             modifier = Modifier
                                 .weight(1.1f)
                                 .fillMaxWidth()
-                                .border(1.dp, themeColor.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+                                .border(1.dp, themeColor.copy(alpha = 0.5f), CutCornerShape(4.dp))
                                 .background(Color.Black)
                                 .padding(6.dp),
                             contentAlignment = Alignment.Center
@@ -349,28 +352,22 @@ fun ChemicalActionsSection(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        OutlinedButton(
-            onClick = onCancel,
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = themeColor),
-            border = BorderStroke(1.dp, themeColor),
-            shape = RoundedCornerShape(4.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            Text("ABORT BATH", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        }
+        QuantumButton(
+            "ABORT BATH", themeColor, themeColor.copy(alpha = 0.6f), Fonts.ChakraPetch,
+            emphasis = ButtonEmphasis.SECONDARY,
+            modifier = Modifier.weight(1f),
+        ) { onCancel() }
 
-        Button(
-            onClick = onApply,
+        // The saving state used a Material CircularProgressIndicator -- a smoothly spinning ring,
+        // i.e. exactly the "generic spinner" the house style rules out in favour of a PLEASE STANDBY
+        // beat. The button now says what it is doing and disables itself, which is the same
+        // information without an idle animation.
+        QuantumButton(
+            if (isSaving) "FIXING…" else "FIX EMULSION",
+            themeColor, themeColor.copy(alpha = 0.6f), Fonts.ChakraPetch,
+            bracketed = !isSaving,
             enabled = !isSaving,
-            colors = ButtonDefaults.buttonColors(containerColor = themeColor, contentColor = Phosphor.Crt),
-            shape = RoundedCornerShape(4.dp),
-            modifier = Modifier.weight(1.2f)
-        ) {
-            if (isSaving) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Phosphor.Crt, strokeWidth = 2.dp)
-            } else {
-                Text("FIX EMULSION", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            }
-        }
+            modifier = Modifier.weight(1.2f),
+        ) { onApply() }
     }
 }

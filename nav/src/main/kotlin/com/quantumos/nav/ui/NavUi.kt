@@ -108,7 +108,12 @@ fun NavScreen(
                     color = dim,
                     font = font,
                     onReturnHome = onReturnHome,
-                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 40.dp)
+                    // Fold 6 round 4: was CenterEnd/end=40dp -- the SAME row as the nameplate, so
+                    // "HOME" landed on top of "// NAV" and the registration crosshair. Every other
+                    // docked module (comms/files/audio/config/optics/radio/signal/quark-avatar)
+                    // places this at TopEnd 34/16, i.e. its own row under the nameplate. NAV was the
+                    // sole outlier; it now matches the house placement.
+                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 34.dp, end = 16.dp)
                 )
             }
 

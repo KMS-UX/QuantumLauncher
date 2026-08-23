@@ -38,8 +38,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import android.widget.Toast
 import com.quantumos.optics.ui.theme.OpticsTheme
+import com.quantumos.appshell.QuantumNotice
+import com.quantumos.appshell.Fonts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Alignment
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 
 /*
  * OpticsActivity -- docked into the launcher's shared App Shell (App Shell Integration, Phase 3).
@@ -128,6 +136,22 @@ class OpticsActivity : ComponentActivity(), SensorEventListener {
 
                 var shutterSpeedMultiplier by remember { mutableStateOf(1.0f) }
                 var isoSensitivityValue by remember { mutableStateOf(200) }
+                /*
+                 * Transient shutter feedback (Fold 6 round 4). These were six `Toast.makeText`
+                 * calls -- the only Toasts in the repo.
+                 *
+                 * An Android Toast is drawn by the SYSTEM, in its own window: a grey Material
+                 * capsule in the platform's font, floating outside the CRT falloff and outside
+                 * `engageFieldUnitDisplay()`. It is the same category of mistake the Glyph Sweep
+                 * removed -- what actually rendered was whatever the device decided, not house art.
+                 * Worse here than elsewhere, because it appears at exactly the moment the Operator
+                 * is looking at the viewfinder.
+                 *
+                 * Second is the message text. "Exposure failed. Try again." is sentence case in an
+                 * OS that speaks in terse upper-case telemetry, and it addresses nobody. The house
+                 * voice addresses the Operator.
+                 */
+                var notice by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
                 var latitude by remember { mutableStateOf(35.6895) }
                 var longitude by remember { mutableStateOf(139.6917) }
                 var altitude by remember { mutableStateOf(42.5) }
@@ -190,11 +214,11 @@ class OpticsActivity : ComponentActivity(), SensorEventListener {
                                                 firstDoubleExposureUri = savedUri
                                                 triggerShutterFlash = true
                                                 triggerHapticFeedback(context)
-                                                Toast.makeText(context, "FIRST EXPOSURE SECURED. COCK SHUTTER AGAIN.", Toast.LENGTH_SHORT).show()
+                                                notice = "FIRST EXPOSURE SECURED // COCK SHUTTER AGAIN" to false
                                             }
                                             override fun onError(exception: ImageCaptureException) {
                                                 exception.printStackTrace()
-                                                Toast.makeText(context, "Exposure failed. Try again.", Toast.LENGTH_SHORT).show()
+                                                notice = "EXPOSURE FAILED // OPERATOR, TRY AGAIN" to true
                                             }
                                         }
                                     )
@@ -203,7 +227,7 @@ class OpticsActivity : ComponentActivity(), SensorEventListener {
                                     firstDoubleExposureUri = savedUri
                                     triggerShutterFlash = true
                                     triggerHapticFeedback(context)
-                                    Toast.makeText(context, "SIMULATED FIRST EXPOSURE SECURED.", Toast.LENGTH_SHORT).show()
+                                    notice = "FIRST EXPOSURE SECURED // SIMULATED" to false
                                 }
                             } else {
                                 // 2. SECOND SHUTTER RELEASE: MERGE AND DEVELOPE
@@ -288,13 +312,13 @@ class OpticsActivity : ComponentActivity(), SensorEventListener {
                                                         frameCounter += 1
                                                         firstDoubleExposureUri = null
                                                         triggerHapticFeedback(context)
-                                                        Toast.makeText(context, "EMULSION MERGED & SECURED.", Toast.LENGTH_SHORT).show()
+                                                        notice = "EMULSION MERGED // SECURED" to false
                                                     }
                                                 }.start()
                                             }
                                             override fun onError(exception: ImageCaptureException) {
                                                 exception.printStackTrace()
-                                                Toast.makeText(context, "Exposure failed. Try again.", Toast.LENGTH_SHORT).show()
+                                                notice = "EXPOSURE FAILED // OPERATOR, TRY AGAIN" to true
                                             }
                                         }
                                     )
@@ -357,7 +381,7 @@ class OpticsActivity : ComponentActivity(), SensorEventListener {
                                             frameCounter += 1
                                             firstDoubleExposureUri = null
                                             triggerHapticFeedback(context)
-                                            Toast.makeText(context, "SIMULATED EMULSION MERGED & SECURED.", Toast.LENGTH_SHORT).show()
+                                            notice = "EMULSION MERGED // SIMULATED" to false
                                         }
                                     }.start()
                                 }
@@ -551,6 +575,30 @@ class OpticsActivity : ComponentActivity(), SensorEventListener {
                                 latestCapturedUri = temp
                             }
                         )
+                    }
+
+                    // The house notice, in-tree so it sits inside the CRT treatment. Sits above the
+                    // shutter rather than centre-screen: the Operator's eye is on the viewfinder and
+                    // a capture confirmation must not cover what was just framed.
+                    //
+                    // The caller owns the dwell because this is a composable, not a system service --
+                    // which is exactly what keeps it inside the shader and the insets.
+                    notice?.let { (text, isWarn) ->
+                        LaunchedEffect(text, isWarn) {
+                            kotlinx.coroutines.delay(2200)
+                            notice = null
+                        }
+                        Box(
+                            Modifier.fillMaxSize().padding(bottom = 132.dp),
+                            contentAlignment = Alignment.BottomCenter
+                        ) {
+                            QuantumNotice(
+                                text = text,
+                                color = currentThemeColor,
+                                font = Fonts.ChakraPetch,
+                                warn = isWarn,
+                            )
+                        }
                     }
                 }
             }

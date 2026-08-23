@@ -27,11 +27,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -94,7 +91,7 @@ fun PlayerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(130.dp)
-                    .border(width = 1.dp, color = themeColor, shape = RoundedCornerShape(4.dp))
+                    .border(width = 1.dp, color = themeColor, shape = CutCornerShape(4.dp))
                     .background(Phosphor.Crt)
                     .padding(horizontal = 10.dp, vertical = 8.dp)
             ) {
@@ -202,7 +199,7 @@ fun PlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(width = 1.dp, color = themeColor.copy(alpha = 0.4f), shape = RoundedCornerShape(4.dp))
+                    .border(width = 1.dp, color = themeColor.copy(alpha = 0.4f), shape = CutCornerShape(4.dp))
                     .background(themeColor.copy(alpha = 0.04f))
                     .padding(10.dp)
             ) {
@@ -228,13 +225,20 @@ fun PlayerScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    // Transport keys. Were Material `IconButton`s in `RoundedCornerShape(50)` --
+                    // i.e. perfect CIRCLES, the one fully-round shape in the module, plus Material's
+                    // circular ripple. The house corner is a small chamfer; a 4dp cut keeps them
+                    // reading as physical keys on a chassis rather than as media-player pills.
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        IconButton(
-                            onClick = { viewModel.togglePlayback() },
-                            modifier = Modifier
+                        Box(
+                            Modifier
                                 .size(44.dp)
-                                .border(width = 1.dp, color = themeColor, shape = RoundedCornerShape(50))
+                                .border(width = 1.dp, color = themeColor, shape = CutCornerShape(4.dp))
                                 .background(Phosphor.Crt)
+                                .clickable(indication = null, interactionSource = null) {
+                                    viewModel.togglePlayback()
+                                },
+                            contentAlignment = Alignment.Center
                         ) {
                             QuantumIcon(
                                 glyph = if (isPlayingState) Glyph.Pause else Glyph.Play,
@@ -242,12 +246,15 @@ fun PlayerScreen(
                                 size = 18.dp
                             )
                         }
-                        IconButton(
-                            onClick = { viewModel.stopPlayback() },
-                            modifier = Modifier
+                        Box(
+                            Modifier
                                 .size(44.dp)
-                                .border(width = 1.dp, color = themeColor, shape = RoundedCornerShape(50))
+                                .border(width = 1.dp, color = themeColor, shape = CutCornerShape(4.dp))
                                 .background(Phosphor.Crt)
+                                .clickable(indication = null, interactionSource = null) {
+                                    viewModel.stopPlayback()
+                                },
+                            contentAlignment = Alignment.Center
                         ) {
                             QuantumIcon(Glyph.Stop, tint = themeColor, size = 16.dp)
                         }
@@ -275,7 +282,7 @@ fun PlayerScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .border(width = 1.dp, color = themeColor.copy(alpha = 0.3f), shape = RoundedCornerShape(4.dp))
+                    .border(width = 1.dp, color = themeColor.copy(alpha = 0.3f), shape = CutCornerShape(4.dp))
                     .background(Phosphor.Crt)
                     .padding(4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)

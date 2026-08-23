@@ -48,6 +48,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 
 /*
  * QuantumOS — shared App Shell chrome (App Shell Integration, Phase 3). Extracted from the
@@ -207,23 +208,68 @@ fun Modifier.crtOverlay(): Modifier = drawWithContent {
     )
 }
 
+/*
+ * Adaptive chrome metrics (Fold 6 round 4).
+ *
+ * The App Shell chrome -- nameplate, channel strip, registration marks -- had had NO adaptive pass
+ * at all. Phase 26 (C2) fixed the avatar's framing overflow on the inner display and was scoped to
+ * exactly that; the chrome around it still drew phone-sized type across a 7.6" surface, so on the
+ * unfolded display the nameplate read as a small label floating in a lot of nothing.
+ *
+ * Deliberately keyed on the MEASURED width, not on a `WindowSizeClass`. Adding one means adding
+ * `androidx.window` to a pinned toolchain, and size-class buckets answer a coarser question than the
+ * one that is actually wrong here. This is the same reasoning C2 recorded for the avatar clamp, kept
+ * consistent.
+ *
+ * The break is at 600dp and the compact branch returns EXACTLY the values the chrome used before, so
+ * nothing on the Fold's cover screen, or on any ordinary phone, can move. Only the unfolded display
+ * and tablets see a change -- which keeps this from being a risk to the surface under test.
+ *
+ * What this does NOT do: hinge avoidance. There is still no `FoldingFeature` awareness anywhere, so
+ * centred content on the inner display still lands across the fold. That genuinely requires
+ * `androidx.window`; it is a separate, dependency-adding change and is flagged rather than smuggled
+ * in here.
+ */
+data class ChromeMetrics(
+    val titleSp: androidx.compose.ui.unit.TextUnit,
+    val channelSp: androidx.compose.ui.unit.TextUnit,
+    val stripSp: androidx.compose.ui.unit.TextUnit,
+    val markDp: Dp,
+    val hPad: Dp,
+    val vPad: Dp,
+)
+
+@Composable
+fun rememberChromeMetrics(): ChromeMetrics {
+    val widthDp = LocalConfiguration.current.screenWidthDp
+    return remember(widthDp) {
+        if (widthDp < 600) {
+            // The pre-existing values, unchanged. Compact must be a no-op.
+            ChromeMetrics(14.sp, 12.sp, 11.sp, 11.dp, 16.dp, 8.dp)
+        } else {
+            ChromeMetrics(18.sp, 15.sp, 14.sp, 14.dp, 28.dp, 12.dp)
+        }
+    }
+}
+
 // Opaque nameplate header with registration marks — top App Shell chrome. Every docked module's
 // header rolls the Vitality shade tucks-behind rule the same way: this background is opaque, never
 // letting content bleed through.
 @Composable
 fun NameplateHeader(channelName: String, color: Color, dimColor: Color, font: FontFamily) {
+    val m = rememberChromeMetrics()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(Phosphor.Crt)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = m.hPad, vertical = m.vPad),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = "QUANTUM OS",
             color = color,
             fontFamily = font,
-            fontSize = 14.sp,
+            fontSize = m.titleSp,
             fontWeight = FontWeight.Bold
         )
         Spacer(Modifier.weight(1f))
@@ -231,12 +277,12 @@ fun NameplateHeader(channelName: String, color: Color, dimColor: Color, font: Fo
             text = "// $channelName",
             color = dimColor,
             fontFamily = font,
-            fontSize = 12.sp
+            fontSize = m.channelSp
         )
         Spacer(Modifier.width(12.dp))
         // Registration mark. Was a bare "[⊕]" -- a font-fallback glyph standing in for the
         // nameplate's alignment target. Drawn now, so it is house art and carries the active hue.
-        QuantumIcon(Glyph.Crosshair, dimColor, size = 11.dp)
+        QuantumIcon(Glyph.Crosshair, dimColor, size = m.markDp)
     }
 }
 
@@ -271,10 +317,11 @@ fun ChannelStrip(
     font: FontFamily,
     onSelect: (NavigationChannel) -> Unit
 ) {
+    val m = rememberChromeMetrics()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .padding(horizontal = m.hPad - 4.dp, vertical = 4.dp)
     ) {
         NavigationChannel.entries.forEach { channel ->
             val active = channel == current
@@ -291,13 +338,13 @@ fun ChannelStrip(
                     .clickable { onSelect(channel) }
                     .padding(horizontal = 6.dp, vertical = 4.dp)
             ) {
-                QuantumIcon(glyph, tint = tint, size = 12.dp)
+                QuantumIcon(glyph, tint = tint, size = m.markDp + 1.dp)
                 Spacer(Modifier.width(4.dp))
                 Text(
                     text = if (active) "[${channel.name}]" else " ${channel.name} ",
                     color = tint,
                     fontFamily = font,
-                    fontSize = 11.sp
+                    fontSize = m.stripSp
                 )
             }
         }

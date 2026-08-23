@@ -11,9 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,6 +27,9 @@ import com.quantumos.appshell.Glyph
 import com.quantumos.appshell.Phosphor
 import com.quantumos.appshell.QuantumIcon
 import com.quantumos.files.viewmodel.FileExplorerViewModel
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import com.quantumos.appshell.QuantumTextField
 
 /*
  * TerminalView -- ported from the standalone app's TerminalView (the ls/cd/cat/create/edit/rm/
@@ -91,31 +91,29 @@ fun TerminalView(
                 color = primaryColor
             )
 
-            OutlinedTextField(
+                        // Was a Material OutlinedTextField: rounded outline, its own minimum height, and a
+            // label that ANIMATES from placeholder into a notch in the border -- interpolated
+            // motion on an idle control. The house field is the `> ` console prompt.
+
+            QuantumTextField(
                 value = viewModel.terminalInput,
                 onValueChange = { viewModel.terminalInput = it },
-                textStyle = TextStyle(
-                    fontFamily = Fonts.ChakraPetch,
-                    fontSize = 14.sp,
-                    color = primaryColor
-                ),
+                color = primaryColor,
+                dimColor = primaryColor.copy(alpha = 0.6f),
+                font = Fonts.ChakraPetch,
+                placeholder = "ENTER COMMAND…",
                 modifier = Modifier.weight(1f),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color.Transparent,
-                    unfocusedBorderColor = Color.Transparent,
-                    cursorColor = primaryColor,
-                    focusedTextColor = primaryColor,
-                    unfocusedTextColor = primaryColor
-                ),
-                singleLine = true
             )
 
-            IconButton(
-                onClick = {
-                    if (viewModel.terminalInput.isNotBlank()) {
-                        viewModel.executeTerminalCommand(viewModel.terminalInput)
+            // Was a Material IconButton -- see QuarkChatView for the same swap and why.
+            Box(
+                Modifier
+                    .clickable(indication = null, interactionSource = null) {
+                        if (viewModel.terminalInput.isNotBlank()) {
+                            viewModel.executeTerminalCommand(viewModel.terminalInput)
+                        }
                     }
-                }
+                    .padding(8.dp)
             ) {
                 QuantumIcon(Glyph.Send, tint = primaryColor, size = 20.dp)
             }

@@ -1300,6 +1300,123 @@ Sheet: `renders/icon/app_icon_centred.png`.
 
 ---
 
+## Phase 29 — Fold 6 round 4: the dial goes behind the chassis, QUARK gets a front door
+
+Four Director items off the round-3 sideload. Art-track reasoning here; full code detail in
+`BUILD_LOG.md`'s RESUME HERE.
+
+### The dial was a sticker; now it is a control in a housing
+
+The Director's Paint mock-up was ambiguous on its face — one patch covered a copied object, another
+sat over the target — so the four readings were put to them rather than guessed. Their pick was the
+one this log would have argued for anyway: **draw it behind the console.**
+
+That is a draw-order change, not a geometry trick. The dial is declared before the opaque panel, and
+the panel's own fill and border do the cutting. The value of doing it that way instead of clipping the
+Canvas is that the cut line is the console's **real** edge in every dial mode — and the console's
+height changes with the active mode, which is exactly the fact that forced the dial inside the console
+in round 3. A wrapper Box keeps that property while inverting the paint order.
+
+**The text went, and the Director pre-authorised it.** Asked whether anything beyond position was
+wrong, they answered "position only, but if ditching the lower-left part of the dial will also cut
+away part of the text then we let go the text." It does: the label column was centred, so the second
+line sat below the cut. `TAP DIAL` is gone — 6sp, under the panel, and smaller than anything else in
+the OS. The mode label is raised clear.
+
+**One thing that would have shipped as a lie.** With the dial under a panel that has a background but
+no `pointerInput`, Compose does not consume the touch — a clickable on the whole disc keeps taking
+taps from *under* an opaque surface, so tapping the console's own CORE SYMMETRY corner would silently
+cycle the camera mode. The tap target is now the exposed band only. Occlusion that does not also
+block the touch is decoration.
+
+**Flagged, not decided:** the panel is 85% opaque, so the buried part will ghost at ~15% rather than
+disappear. Smoked glass or dirt is a hardware call.
+
+### Two mismatches that were the same kind of mistake
+
+**MAP's header** and **RADIO's atom** both turned out to be a module carrying its own copy of
+something the house already owns. NAV was the only one of nine modules placing the HOME affordance on
+the nameplate's own row instead of below it. RADIO drew its own atom — nucleus plus two ovals — beside
+HOME's shared `Glyph.Atom`. Neither was a rendering bug; both were single-source discipline not yet
+applied. Both now go through the one house path, and RADIO's spring easing went with it (the style
+says stepped).
+
+The pattern is worth naming, because it is the third time: the ports from the standalone apps brought
+their own vocabulary, and every round of hardware review keeps finding another piece of it.
+
+### QUARK's door, and then the room behind it
+
+The floating trigger is a `SYSTEM_ALERT_WINDOW` service, so reaching QUARK meant leaving the OS for
+Android Settings first. **That gate was never hers** — `QuarkAssistantActivity` is an ordinary
+Activity in the same process needing no permission. There was simply no door. One full-width cell on
+the Vitality shade, Director's pick: at half width she would read as a fifth utility toggle beside
+Stealth/Phosphor/Beacon/Lock, and she is not one.
+
+Then the Director found the room behind the door was worse. `MANAGE WEIGHTS` did nothing, and the
+first-run model prompt never came back once skipped.
+
+**Two linked bugs, and the second was invisible behind the first.** The panel's guard was
+`!killSwitchActive && (!brainLoaded || forceAcquisition)` — and CONTINUE OFFLINE ("skip") *engages the
+kill switch*. So the act of skipping latched the door shut, because the flag MANAGE WEIGHTS sets sat
+inside the parentheses and could never overrule a conjunct that had already gone false. Fixing only
+that would have exposed the second: `forceAcquisition` was never set back to false **anywhere in the
+file**, so the panel would then have been the only thing on screen with no way back.
+
+Worth recording why it never recovered on its own: nothing here is persisted, but `QuantumRuntime` is
+a process singleton and the launcher is the HOME app — the process effectively never dies, so the
+flag never reset. A state that is "not persisted" is not the same as a state that resets.
+
+### The picker could not express what was coming
+
+Reading it to fix the guard turned up the real problem: `MODEL_FILENAME` was a single `const`, and
+every import — whatever file was picked — was copied to that one name. The Director is planning
+E2B → E4B when the unit changes. On the old shape, importing an E4B would have stored it under the
+E2B's name and every readout in the OS would have reported the wrong model, confidently.
+
+So this became a catalogue rather than a patch: named slots, files under their own names, instant
+switching, and the URL download path **removed** rather than left as a button that cannot succeed.
+That last one was the Director's call from three options, and the reasoning is in the module header
+so it does not get re-added by reflex.
+
+**The migration is the part that mattered most and was easiest to miss.** Moving to
+`filesDir/models/` would have orphaned the 2.6 GB already on the Director's device — QUARK would have
+come up asking for weights that were sitting right there. Caught by asking what happens to an
+*existing* install rather than what happens to a fresh one.
+
+### The vocabulary problem, named properly this time
+
+Three rounds of hardware review have now each found the same shape of defect: a module carrying its
+own copy of something the house already owns. Round 3 it was RADIO's Material controls. Round 4 it
+was NAV's HOME affordance, RADIO's hand-drawn atom — and then a sweep found OPTICS, FILES and AUDIO
+still driving their controls with Material3.
+
+The pattern is not carelessness, it is **provenance**: every one of these modules was ported in from
+a standalone app that had its own vocabulary, and the ports brought it along. Each hardware round
+surfaces another piece.
+
+So this round stopped fixing instances and wrote the vocabulary down. `HouseControls.kt` in
+`:app-shell` holds the button, toggle, dialog, text field and notice, next to the `SteppedSlider`
+round 3 promoted for exactly the same reason. Fixing three modules the RADIO way would have
+hand-rolled the same idiom three more times, which is how the problem reproduces itself.
+
+**The measure that matters:** repo-wide, 0 Material controls, 0 Toasts, 0 rounded corners, 0 Material
+text fields. And the glyph enum went 59/60 reachable to 60/60 — `Glyph.Shutter` retired on the ruling
+`ModeToggle` already had, because CAM's shutter is a bespoke Canvas collar by design, not a gap
+waiting on an icon.
+
+**One self-inflicted regression, caught before it shipped.** A blanket `RoundedCornerShape` →
+`CutCornerShape` replace turned AUDIO's transport keys from perfect circles (`RoundedCornerShape(50)`,
+a percentage) into 50% chamfers — diamonds. Percentage-based corner shapes do not survive
+find-and-replace. Found by reading the diff rather than by the compiler, which was perfectly happy.
+
+**Flagged, not done:** hinge avoidance still needs `androidx.window`, a new dependency against a
+pinned toolchain. The adaptive chrome that ships here is keyed on measured width and its compact
+branch returns the exact previous values, so it cannot move anything on the screen being tested.
+Adding a dependency immediately before a test round is the kind of risk this track has learned to
+take separately.
+
+---
+
 ## ▶ RESUME HERE — next session
 
 **State.** Three Fold 6 rounds have landed since the last resume block, and the identity/icon work is
@@ -1346,19 +1463,27 @@ In rough priority:
    rules are heuristic and trivial to extend once real package ids from the Fold are known.
 5. **Icon legibility at 12–20dp across all three hues.** This check finally means something — before
    the sweep it was testing Android's emoji font, not house art.
-6. **C1's battery number.** Two house-style departures (the 320ms state crossfade, the AMBIENT loop)
-   have been waiting on it for three sessions. Without it that fork rolls again.
+6. ~~**C1's battery number.**~~ **CLOSED by Director ruling (Phase 29), not by measurement.** Their
+   verdict from real use: looks good, no drastic battery drop. **The 320 ms crossfade and the AMBIENT
+   loop keep.** Note for whoever reads the code next: there is no in-app swap for either — the
+   assistant view calls `QuarkProjection(modifier = ...)` with all defaults and `ambient` defaults to
+   `true`. The RENDER/FRAMING/AMBIENT controls live only in `QuarkAvatarActivity`'s dev
+   `DemoControlRow`, which is not a shipped surface.
 
 ### 2. Then, in rough priority
 
-- **The hinge.** C2 fixed the avatar's framing overflow on the inner display, but there is no
-  `FoldingFeature` awareness anywhere: QUARK is centred, which puts her across the fold. Separate
-  problem from the overflow, and a look call on hardware.
+- **The hinge. Director: wanted, but explicitly low priority** (Phase 29) — the inner display is
+  mostly used for entertainment, so this blocks nothing. When it is picked up, note that
+  "auto-stretch that preserves the current designs" splits into two genuinely different things, and
+  the choice is a look call rather than a technical one: a **uniform scale** preserves every layout
+  proportion exactly, while **reflow** (what Compose already does) uses the extra space but changes
+  proportions. Separately, there is still no `FoldingFeature` awareness anywhere, so QUARK is centred
+  across the fold.
 - **The App Shell chrome has had no adaptive pass at all** — nameplate, channel strip, action rail.
   C2 was scoped to the avatar's framing, which is what it named.
-- **`QuarkModelConfig.DOWNLOAD_URL` is still `""`.** `[ ACQUIRE WEIGHTS ]` cannot download until it
-  is filled in; PICK FILE / IMPORT FILE work today. A Director decision about where ~2.6 GB is
-  served from, not something to guess in code.
+- ~~**`QuarkModelConfig.DOWNLOAD_URL` is still `""`.**~~ **CLOSED (Phase 29).** The Director's call
+  was to remove the download path outright rather than host anything. IMPORT is the documented
+  primary path; the reasoning is in `QuarkOnDeviceBrain.kt`'s module header so it is not re-added.
 - **Two dead-vocabulary items.** `Glyph.Shutter` (CAM's shutter is a bespoke Canvas dial) and the
   `AppGlyph` pack's unreachable entries. The first wants a ruling like `ModeToggle` got; the second
   is inherent to a third-party pack and is why it is a separate enum.

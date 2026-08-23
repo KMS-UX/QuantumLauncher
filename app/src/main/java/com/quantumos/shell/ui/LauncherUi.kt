@@ -93,6 +93,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.quantumos.shell.overlay.QuarkAssistantActivity
 import com.quantumos.shell.overlay.QuarkTriggerService
 import com.quantumos.appshell.ChannelStrip
 import com.quantumos.appshell.Fonts
@@ -675,7 +676,13 @@ private fun HomeChannelBody(
             onStealth = { vm.toggleStealth() },
             onPhosphor = { vm.cyclePhosphor() },
             onBeacon = { vm.toggleBeacon() },
-            onLock = { vm.engageLock() }
+            onLock = { vm.engageLock() },
+            onQuark = {
+                // Stow the shade first, so returning from QUARK lands on a clean HOME rather than
+                // on a panel the Operator left open a screen ago.
+                vm.stowVitalityPanel()
+                context.startActivity(Intent(context, QuarkAssistantActivity::class.java))
+            }
         )
 
         // Tapping a not-yet-built instrument surfaces this — a correct-looking "not online" state,
@@ -1052,7 +1059,8 @@ private fun VitalityPanel(
     onStealth: () -> Unit,
     onPhosphor: () -> Unit,
     onBeacon: () -> Unit,
-    onLock: () -> Unit
+    onLock: () -> Unit,
+    onQuark: () -> Unit
 ) {
     // Stepped roll-down: advance a discrete step count (window-blind clicks), NOT a smooth slide.
     val steps = 9
@@ -1179,6 +1187,50 @@ private fun VitalityPanel(
                     active = false,
                     color = color, dimColor = dimColor, font = font, onClick = onLock
                 )
+            }
+            Spacer(Modifier.height(10.dp))
+            /*
+             * QUARK -- a second entrance to the Assistant View (Fold 6 round 4, Director QOL call).
+             *
+             * Until now the ONLY way to reach QUARK was the floating trigger, and that trigger is a
+             * SYSTEM_ALERT_WINDOW overlay service -- so the Operator had to leave the OS, grant
+             * "draw over other apps" in Android Settings and come back before the assistant existed
+             * at all. That gate is real for the *overlay*, but it was never real for QUARK:
+             * QuarkAssistantActivity is an ordinary Activity in this same process and needs no
+             * permission whatsoever. The launcher simply had no door to it.
+             *
+             * One cell spanning BOTH columns, per the Director's pick: at half width it would read
+             * as a fifth utility toggle alongside Stealth/Phosphor/Beacon/Lock, and she is not one.
+             * The double width is also what keeps the panel symmetric -- a lone half-width cell on a
+             * third row would leave a hole.
+             *
+             * Not an ActionCell: those carry a "[o] STATUS" state affordance and this is a doorway,
+             * not a toggle -- there is no state to report. It takes the bracketed-launch idiom the
+             * STOW handle below already uses, at full emphasis.
+             */
+            Row(Modifier.fillMaxWidth()) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clickable { onQuark() }
+                        .border(BorderStroke(1.dp, color))
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        QuantumIcon(Glyph.QuarkChat, tint = color, size = 16.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "QUARK",
+                            color = color,
+                            fontFamily = font,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("// ASSISTANT", color = dimColor, fontFamily = font, fontSize = 10.sp)
+                    }
+                }
             }
 
             Spacer(Modifier.height(12.dp))

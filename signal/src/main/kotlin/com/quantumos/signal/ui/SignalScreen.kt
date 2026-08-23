@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -183,7 +183,7 @@ fun SignalScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .clickable { viewModel.runScan() }
-                    .border(width = 1.dp, color = themeColor, shape = RoundedCornerShape(4.dp))
+                    .border(width = 1.dp, color = themeColor, shape = CutCornerShape(4.dp))
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 QuantumIcon(Glyph.RunScan, tint = themeColor, size = 14.dp)
@@ -267,7 +267,7 @@ private fun Sparkline(points: List<Int>, color: Color, dimColor: Color, modifier
     Box(
         modifier
             .background(Phosphor.Crt)
-            .border(width = 1.dp, color = dimColor.copy(alpha = 0.4f), shape = RoundedCornerShape(4.dp))
+            .border(width = 1.dp, color = dimColor.copy(alpha = 0.4f), shape = CutCornerShape(4.dp))
             .padding(4.dp)
     ) {
         if (points.size < 2) {
@@ -329,7 +329,7 @@ private fun FieldDecoderPane(
                 .fillMaxWidth()
                 .height(64.dp)
                 .background(bright.copy(alpha = 0.05f))
-                .border(width = 1.dp, color = dim.copy(alpha = 0.4f), shape = RoundedCornerShape(4.dp))
+                .border(width = 1.dp, color = dim.copy(alpha = 0.4f), shape = CutCornerShape(4.dp))
                 .padding(8.dp)
         )
         Spacer(Modifier.height(10.dp))
@@ -341,7 +341,7 @@ private fun FieldDecoderPane(
             fontWeight = FontWeight.Bold,
             modifier = Modifier
                 .clickable(enabled = !isDecoding) { onRunDecode() }
-                .border(width = 1.dp, color = bright, shape = RoundedCornerShape(4.dp))
+                .border(width = 1.dp, color = bright, shape = CutCornerShape(4.dp))
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         )
         Spacer(Modifier.height(12.dp))

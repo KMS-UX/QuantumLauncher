@@ -25,7 +25,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -66,6 +66,8 @@ import com.quantumos.appshell.GlyphLabel
 import com.quantumos.appshell.QuantumIcon
 import com.quantumos.appshell.Fonts
 import androidx.compose.foundation.layout.offset
+import com.quantumos.appshell.SteppedSlider
+import com.quantumos.appshell.QuantumButton
 
 enum class DialMode(val label: String, val desc: String) {
     EXP("EXP", "EXPOSURE PARAMETERS"),
@@ -213,16 +215,12 @@ fun ViewfinderFoundation(
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(32.dp))
-                Button(
-                    onClick = { cameraPermissionState.launchPermissionRequest() },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.Transparent,
-                        contentColor = themeColor
-                    ),
-                    modifier = Modifier.border(1.dp, themeColor, RoundedCornerShape(4.dp))
-                ) {
-                    Text("GRANT ACCESS INTENT", fontSize = 12.sp)
-                }
+                QuantumButton(
+                    "GRANT ACCESS INTENT", themeColor, themeColor.copy(alpha = 0.6f),
+                    Fonts.ChakraPetch,
+                    bracketed = true,
+                    fontSize = 12.sp,
+                ) { cameraPermissionState.launchPermissionRequest() }
             }
         }
     }
@@ -653,7 +651,7 @@ fun CameraFeedAndDashboard(
             Box(
                 modifier = firstConsoleModifier
                     .background(Phosphor.Crt.copy(alpha = 0.85f))
-                    .border(1.dp, themeColor.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                    .border(1.dp, themeColor.copy(alpha = 0.6f), CutCornerShape(4.dp))
                     .padding(12.dp)
             ) {
                 Column {
@@ -735,10 +733,29 @@ fun CameraFeedAndDashboard(
             }
 
             // 2. BOTTOM TELEMETRY CONSOLE (Symmetric, perfectly aligned parameter overrides in Leica style)
+            //
+            // Wrapper Box (Fold 6 round 4): it carries the console's ALIGNMENT/PADDING/WIDTH, and the
+            // opaque panel is now a child of it rather than being the box itself. That is what lets
+            // the mode dial be declared BEFORE the panel and therefore drawn UNDER it -- see the dial
+            // block below. The wrapper wraps its content height, and the dial's offset is an
+            // offset(), which does not affect measurement, so the wrapper's bounds stay exactly the
+            // panel's bounds: `Alignment.TopEnd` inside it is still the panel's own top-right corner,
+            // whatever height the active dial mode gives the panel.
+            Box(modifier = secondConsoleModifier) {
+            ModeDialBehindConsole(
+                themeColor = themeColor,
+                activeDialMode = activeDialMode,
+                onCycle = {
+                    val modes = DialMode.values()
+                    activeDialMode = modes[(activeDialMode.ordinal + 1) % modes.size]
+                },
+                modifier = Modifier.align(Alignment.TopEnd)
+            )
             Box(
-                modifier = secondConsoleModifier
+                modifier = Modifier
+                    .fillMaxWidth()
                     .background(Phosphor.Crt.copy(alpha = 0.85f))
-                    .border(1.dp, themeColor.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                    .border(1.dp, themeColor.copy(alpha = 0.6f), CutCornerShape(4.dp))
                     .padding(12.dp)
             ) {
                 Column {
@@ -780,7 +797,7 @@ fun CameraFeedAndDashboard(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .background(if (isoSensitivityValue == iso) themeColor else Color.Transparent)
-                                                    .border(1.dp, themeColor.copy(alpha = 0.8f), RoundedCornerShape(1.dp))
+                                                    .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
                                                     .clickable { onIsoSensitivityValueChange(iso) }
                                                     .padding(vertical = 4.dp),
                                                 contentAlignment = Alignment.Center
@@ -823,7 +840,7 @@ fun CameraFeedAndDashboard(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .background(if (shutterSpeedMultiplier == speed) themeColor else Color.Transparent)
-                                                    .border(1.dp, themeColor.copy(alpha = 0.8f), RoundedCornerShape(1.dp))
+                                                    .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
                                                     .clickable { onShutterSpeedMultiplierChange(speed) }
                                                     .padding(vertical = 4.dp),
                                                 contentAlignment = Alignment.Center
@@ -864,7 +881,7 @@ fun CameraFeedAndDashboard(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .background(if (activeFilmProfile == profile) themeColor else Color.Transparent)
-                                                    .border(1.dp, themeColor.copy(alpha = 0.8f), RoundedCornerShape(1.dp))
+                                                    .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
                                                     .clickable { onFilmProfileChange(profile) }
                                                     .padding(vertical = 4.dp),
                                                 contentAlignment = Alignment.Center
@@ -903,7 +920,7 @@ fun CameraFeedAndDashboard(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .background(if (activeFocalLength == fl) themeColor else Color.Transparent)
-                                                    .border(1.dp, themeColor.copy(alpha = 0.8f), RoundedCornerShape(1.dp))
+                                                    .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
                                                     .clickable { onFocalLengthChange(fl) }
                                                     .padding(vertical = 4.dp),
                                                 contentAlignment = Alignment.Center
@@ -953,7 +970,7 @@ fun CameraFeedAndDashboard(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .background(if (isSelected) themeColor else Color.Transparent)
-                                                    .border(1.dp, themeColor.copy(alpha = 0.8f), RoundedCornerShape(1.dp))
+                                                    .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
                                                     .clickable { onFocusDistanceChange(fd) }
                                                     .padding(vertical = 4.dp),
                                                 contentAlignment = Alignment.Center
@@ -982,18 +999,16 @@ fun CameraFeedAndDashboard(
                                         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                                         modifier = Modifier.width(80.dp)
                                     )
-                                    Slider(
-                                        value = activeFocusDistance,
-                                        onValueChange = { onFocusDistanceChange(it) },
-                                        valueRange = 0.7f..10.0f,
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = themeColor,
-                                            activeTrackColor = themeColor,
-                                            inactiveTrackColor = themeColor.copy(alpha = 0.25f)
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(24.dp)
+                                    // Was a Material Slider (rounded pill track, interpolating round
+                                    // thumb). The FOCUS RING especially wants stepped detents -- a
+                                    // focus ring on a real body clicks; it does not glide.
+                                    SteppedSlider(
+                                        value = (activeFocusDistance - 0.7f) / (10.0f - 0.7f),
+                                        onValueChange = { onFocusDistanceChange(0.7f + it * (10.0f - 0.7f)) },
+                                        color = themeColor,
+                                        dimColor = themeColor.copy(alpha = 0.25f),
+                                        segments = 24,
+                                        modifier = Modifier.weight(1f),
                                     )
                                 }
 
@@ -1044,7 +1059,7 @@ fun CameraFeedAndDashboard(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .background(if (isSelected) themeColor else Color.Transparent)
-                                                    .border(1.dp, themeColor.copy(alpha = 0.8f), RoundedCornerShape(1.dp))
+                                                    .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
                                                     .clickable { 
                                                         onUseSensorChange(false)
                                                         onSimulatedSubjectDistanceChange(sd)
@@ -1066,7 +1081,7 @@ fun CameraFeedAndDashboard(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .background(if (isSensorSelected) themeColor else Color.Transparent)
-                                                .border(1.dp, themeColor.copy(alpha = 0.8f), RoundedCornerShape(1.dp))
+                                                .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
                                                 .clickable { 
                                                     onUseSensorChange(true)
                                                 }
@@ -1131,7 +1146,7 @@ fun CameraFeedAndDashboard(
                                             fontSize = 8.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier
-                                                .border(1.dp, Phosphor.Warn, RoundedCornerShape(2.dp))
+                                                .border(1.dp, Phosphor.Warn, CutCornerShape(2.dp))
                                                 .clickable {
                                                     coroutineScope.launch(Dispatchers.IO) {
                                                         SpoolDatabase.getDatabase(context).spoolLogDao().deleteAllLogs()
@@ -1147,7 +1162,7 @@ fun CameraFeedAndDashboard(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(86.dp)
-                                            .border(1.dp, themeColor.copy(alpha = 0.3f), RoundedCornerShape(2.dp)),
+                                            .border(1.dp, themeColor.copy(alpha = 0.3f), CutCornerShape(2.dp)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
@@ -1278,102 +1293,6 @@ fun CameraFeedAndDashboard(
                         }
                     }
                 }
-                // MODE DIAL -- mounted on this console's top-right corner.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    // Mounted ON this console's top-right corner (Fold 6, Director call).
-                    //
-                    // It was a SIBLING of the console aligned to CenterEnd of the whole screen,
-                    // which floated a 76dp opaque disc straight across the SENSOR ISO row and the
-                    // CORE SYMMETRY readout. Moving it inside the console Box is what makes
-                    // "attached to the corner" possible at all: as a sibling it could not know where
-                    // that corner was, because the console's height depends on the active dial mode.
-                    //
-                    // The offset pushes it out past the corner so roughly a quarter of the dial is
-                    // over the panel and the rest is clear of it -- a control emerging from the
-                    // chassis, which is the Leica-body read this module is built on.
-                    .offset(x = 30.dp, y = (-34).dp)
-                    .size(72.dp)
-                    .background(Phosphor.Crt.copy(alpha = 0.9f), CircleShape)
-                    .border(2.dp, themeColor, CircleShape)
-                .clickable {
-                    // Tap on dial to cycle mode with a retro feel
-                    val modes = DialMode.values()
-                    val nextIndex = (activeDialMode.ordinal + 1) % modes.size
-                    activeDialMode = modes[nextIndex]
-                },
-                contentAlignment = Alignment.Center
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val center = Offset(size.width / 2, size.height / 2)
-                    val radius = size.width / 2
-                    
-                    // Rotational angle depending on mode
-                    val targetAngle = when (activeDialMode) {
-                        DialMode.EXP -> 0f
-                        DialMode.AST -> 90f
-                        DialMode.NAV -> 180f
-                        DialMode.SYS -> 270f
-                    }
-                    val angleRad = Math.toRadians(targetAngle.toDouble())
-
-                    // Draw central Leica screw marker
-                    drawCircle(
-                        color = themeColor.copy(alpha = 0.4f),
-                        radius = radius * 0.4f,
-                        center = center
-                    )
-                    
-                    // Screwdriver alignment slot in the center of dial
-                    val slotStart = Offset(
-                        (center.x - cos(angleRad) * radius * 0.3f).toFloat(),
-                        (center.y - sin(angleRad) * radius * 0.3f).toFloat()
-                    )
-                    val slotEnd = Offset(
-                        (center.x + cos(angleRad) * radius * 0.3f).toFloat(),
-                        (center.y + sin(angleRad) * radius * 0.3f).toFloat()
-                    )
-                    drawLine(
-                        color = themeColor,
-                        start = slotStart,
-                        end = slotEnd,
-                        strokeWidth = 2.dp.toPx()
-                    )
-
-                    // Tick marks: a THREE-QUARTER sweep, not a full turn. The gap faces the panel
-                    // corner the dial is mounted on, so the ring reads as a control emerging from
-                    // the chassis rather than a disc laid on top of it.
-                    val steps = 9
-                    for (i in 0 until steps) {
-                        val tickAngle = 45f + (i * (270f / (steps - 1)))
-                        val tickRad = Math.toRadians(tickAngle.toDouble())
-                        val tickStart = radius * 0.82f
-                        val tickEnd = radius * 0.95f
-                        
-                        drawLine(
-                            color = themeColor.copy(alpha = 0.6f),
-                            start = Offset(
-                                (center.x + cos(tickRad) * tickStart).toFloat(),
-                                (center.y + sin(tickRad) * tickStart).toFloat()
-                            ),
-                            end = Offset(
-                                (center.x + cos(tickRad) * tickEnd).toFloat(),
-                                (center.y + sin(tickRad) * tickEnd).toFloat()
-                            ),
-                            strokeWidth = 1.dp.toPx()
-                        )
-                    }
-                }
-                
-                // Text Indicator centered beautifully inside
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text(activeDialMode.label, color = themeColor, fontSize = 10.sp, style = MaterialTheme.typography.labelSmall)
-                    Text("TAP DIAL", color = themeColor.copy(alpha = 0.5f), fontSize = 6.sp)
-                }
             }
             }
 
@@ -1387,7 +1306,7 @@ fun CameraFeedAndDashboard(
                     .padding(start = 24.dp, bottom = if (isLandscape) 16.dp else 44.dp)
                     .size(56.dp)
                     .background(Phosphor.Crt)
-                    .border(1.dp, themeColor, RoundedCornerShape(2.dp))
+                    .border(1.dp, themeColor, CutCornerShape(2.dp))
                     .padding(2.dp)
             ) {
                 AsyncImage(
@@ -1400,7 +1319,7 @@ fun CameraFeedAndDashboard(
                     ),
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(1.dp))
+                        .clip(CutCornerShape(1.dp))
                 )
                 // Small corner label
                 Box(
@@ -1617,5 +1536,125 @@ private fun ScaleTile(glyph: Glyph?, label: String, tint: Color, labelGlyph: Gly
                     Text(label, color = tint, fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
             }
         }
+    }
+}
+
+/*
+ * CAM mode dial -- drawn BEHIND the telemetry console (Fold 6 round 4, Director call).
+ *
+ * Previous state: the dial was a CHILD of the console Box declared after its content, so it painted
+ * a fully opaque 72dp disc ON TOP of the panel and its outward offset ran it off the right edge of
+ * the display. It read as a sticker laid on the chassis.
+ *
+ * This is the same corner, but the draw order is inverted: the caller declares this BEFORE the
+ * opaque panel, so the panel's own fill and border cut across the dial's lower-left. Nothing here
+ * clips or fakes the cut -- the console does it, which means the cut line is exactly the console's
+ * real edge in every dial mode, whatever height that mode gives the panel.
+ *
+ * Geometry follows from that. It sits 48dp above the panel's top edge and only 12dp past its right
+ * edge -- previously +30dp, which was what pushed the disc into the screen bezel on a 320dp console
+ * centred in a narrower viewport. So the exposed part is the top band plus a small right tab, and
+ * the buried part is the lower-left. Two consequences:
+ *   - The TICK GAP moves. It used to face right, back when right was the buried side; the sweep now
+ *     runs 180 deg -> 90 deg clockwise so the 90 deg gap sits at the lower-left, i.e. inside the
+ *     chassis where the ticks would not be visible anyway.
+ *   - "TAP DIAL" is GONE. The Director's ruling was explicit: if burying the lower-left cuts the
+ *     text, let the text go. It sat below centre at 6sp -- under the console edge, and smaller than
+ *     anything else in the OS. The mode label survives, nudged up so it clears the cut line with
+ *     room rather than by a pixel.
+ *
+ * Only the exposed part is tappable, which is correct: the buried part is behind an opaque panel
+ * that owns those touches.
+ */
+@Composable
+private fun ModeDialBehindConsole(
+    themeColor: Color,
+    activeDialMode: DialMode,
+    onCycle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .offset(x = 12.dp, y = (-48).dp)
+            .size(72.dp)
+            .background(Phosphor.Crt.copy(alpha = 0.9f), CircleShape)
+            .border(2.dp, themeColor, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2, size.height / 2)
+            val radius = size.width / 2
+
+            val targetAngle = when (activeDialMode) {
+                DialMode.EXP -> 0f
+                DialMode.AST -> 90f
+                DialMode.NAV -> 180f
+                DialMode.SYS -> 270f
+            }
+            val angleRad = Math.toRadians(targetAngle.toDouble())
+
+            // Central Leica screw boss.
+            drawCircle(color = themeColor.copy(alpha = 0.4f), radius = radius * 0.4f, center = center)
+
+            // Screwdriver alignment slot -- the dial's actual position indicator.
+            drawLine(
+                color = themeColor,
+                start = Offset(
+                    (center.x - cos(angleRad) * radius * 0.3f).toFloat(),
+                    (center.y - sin(angleRad) * radius * 0.3f).toFloat()
+                ),
+                end = Offset(
+                    (center.x + cos(angleRad) * radius * 0.3f).toFloat(),
+                    (center.y + sin(angleRad) * radius * 0.3f).toFloat()
+                ),
+                strokeWidth = 2.dp.toPx()
+            )
+
+            // Three-quarter tick sweep, gap facing the buried lower-left corner.
+            val steps = 9
+            for (i in 0 until steps) {
+                val tickAngle = 180f + (i * (270f / (steps - 1)))
+                val tickRad = Math.toRadians(tickAngle.toDouble())
+                val tickStart = radius * 0.82f
+                val tickEnd = radius * 0.95f
+                drawLine(
+                    color = themeColor.copy(alpha = 0.6f),
+                    start = Offset(
+                        (center.x + cos(tickRad) * tickStart).toFloat(),
+                        (center.y + sin(tickRad) * tickStart).toFloat()
+                    ),
+                    end = Offset(
+                        (center.x + cos(tickRad) * tickEnd).toFloat(),
+                        (center.y + sin(tickRad) * tickEnd).toFloat()
+                    ),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+        }
+
+        // Mode label, raised clear of the console's cut line.
+        Text(
+            activeDialMode.label,
+            color = themeColor,
+            fontSize = 10.sp,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.offset(y = (-13).dp)
+        )
+
+        // The TAP TARGET is the EXPOSED band only -- the top 48dp, which is exactly the part of the
+        // dial standing above the console's top edge.
+        //
+        // This matters because of the new draw order. The console panel that buries the dial's
+        // lower-left has a background but no pointerInput, so it does NOT consume touches: a
+        // clickable on the whole 72dp disc would keep taking taps from under an opaque panel, and
+        // tapping the console's own "CORE SYMMETRY" corner would silently cycle the camera mode.
+        // Drawn-behind has to mean out-of-reach behind, or the occlusion is a lie.
+        Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(48.dp)
+                .clickable { onCycle() }
+        )
     }
 }

@@ -58,7 +58,18 @@ enum class Glyph {
     // ModeToggle removed: the Director closed PHOTO/VIDEO as a decision, not a gap -- a
     // retro-futuristic film camera is a photographic instrument, so there is no mode to toggle and
     // the glyph was dead vocabulary. Optics is photo-only by design.
-    Shutter,
+    //
+    // Shutter removed (Fold 6 round 4) on the SAME ruling, and it is worth writing down why rather
+    // than leaving another dead entry for a future sweep to re-flag. CAM's shutter release is a
+    // bespoke Canvas control -- a knurled 24-tick metal collar that scales on press, built to read
+    // as the physical release on a Leica body. That is a deliberate design choice, not a gap waiting
+    // on an icon, so a flat 20dp line glyph of a shutter has nowhere to go and never had. A full
+    // audit this round found it was the ONLY unreachable entry in the enum: 59 of 60 glyphs are
+    // live, which is why the one exception was worth resolving instead of tolerating.
+    //
+    // If a small shutter mark is ever wanted (a capture row in FILES, a status readout), restore it
+    // from git rather than redrawing: two concentric circles, r = 0.34w stroked and r = 0.14w
+    // filled.
     // CAM -- focus scale + capture state (Glyph Sweep). These replace colour emoji that were
     // rendering as vendor artwork inside a phosphor viewfinder.
     FocusMacro, FocusPortrait, FocusMid, FocusLandscape, Infinity, Tilt, Develop,
@@ -396,11 +407,6 @@ fun QuantumIcon(glyph: Glyph, tint: Color, modifier: Modifier = Modifier, size: 
                 )
                 drawLine(tint, pt(0.5f, 0.72f), pt(0.5f, 0.88f), strokeWidth = thinStroke.width, cap = StrokeCap.Round)
                 drawLine(tint, pt(0.34f, 0.88f), pt(0.66f, 0.88f), strokeWidth = thinStroke.width, cap = StrokeCap.Round)
-            }
-
-            Glyph.Shutter -> {
-                drawCircle(tint, radius = w * 0.34f, center = pt(0.5f, 0.5f), style = stroke)
-                drawCircle(tint, radius = w * 0.14f, center = pt(0.5f, 0.5f))
             }
 
 

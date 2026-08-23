@@ -11,7 +11,237 @@ block at the end of every session.
 ---
 
 ## ▶ RESUME HERE
-**Current milestone:** Fold 6 round 3 — six defects from the sideload of the glyph-sweep/icon-pack
+**Current milestone:** Fold 6 round 4 — four Director items from the round-3 sideload (CAM's mode
+dial, MAP's cramped header, RADIO's mismatched atom, a second entrance to QUARK), then the QUARK
+weights rework, then a repo-wide house-control sweep across OPTICS/FILES/AUDIO/SIGNAL. `test` +
+`assembleDebug` green; **126 unit tests, 0 failures**. Debug APK at
+`app/build/outputs/apk/debug/app-debug.apk` — **not yet on-device-verified.**
+
+> **MAP — the top-right icons were cramped, and it was a one-module outlier, not a layout bug.**
+> Eight docked modules (comms / files / audio / config / optics / radio / signal / quark-avatar) all
+> place `BackHomeAffordance` at `TopEnd, top = 34.dp, end = 16.dp` — its own row *under* the
+> nameplate. `NavUi.kt` alone used `CenterEnd, end = 40.dp`, i.e. the **same row** as the nameplate,
+> so `◄ HOME` was laid straight over `// NAV` and the registration crosshair. Fixed to the house
+> placement; NAV's wrapper Box wraps content height, so the affordance now takes its own row and the
+> map starts below it instead of behind it.
+>
+> **RADIO — the atom did not align with HOME's because it was not the same atom.**
+> `VitalityConsole.AtomMark` was a bespoke Canvas drawing ported from the standalone radio app — a
+> filled nucleus plus two 45°/−45° ovals — while HOME's Vitality pull draws the shared house
+> `Glyph.Atom`. Two hand-drawn atoms for one brand mark. The local drawing is deleted and RADIO now
+> calls the same single-source glyph, so it retints from the active hue through exactly one code
+> path. **The motion was swapped too:** RADIO used a damped-spring `animateFloatAsState`
+> (interpolated, which the house style rules out); it now runs HOME's stepped four-click spin. Nine
+> imports left dead by the deletion were pruned.
+>
+> **CAM — the mode dial now draws BEHIND the console (Director's pick from four options).**
+> It was a child of the console Box declared *after* its content, so it painted a fully opaque 72dp
+> disc **on top** of the panel, and its `+30dp` outward offset ran it into the screen bezel. The
+> console is now wrapped: the wrapper carries the alignment/padding/width, the dial is declared
+> **first**, and the opaque panel is declared second — so the panel's own fill and border cut across
+> the dial's lower-left. Nothing clips or fakes the cut; the console does it, which means the cut
+> line is the console's *real* edge in every dial mode, whatever height that mode gives the panel.
+> The wrapper wraps content height and `offset()` does not affect measurement, so `Alignment.TopEnd`
+> inside it is still the panel's own corner — the reason the dial had to live inside the console in
+> round 3 still holds, and is still satisfied.
+> * **Offset `+30/−34` → `+12/−48`**, so the dial clears the screen edge (320dp console centred in a
+>   ~370dp viewport leaves ~25dp; +12dp lands ~13dp clear) and the buried region is the lower-left.
+> * **Tick gap moved** from the right side to the lower-left (sweep now 180°→90° clockwise) — it used
+>   to face right, back when right was the buried side.
+> * **`TAP DIAL` removed**, per the Director's explicit ruling that if burying the lower-left cuts the
+>   text, the text goes. It sat below centre at 6sp — under the cut line, and smaller than anything
+>   else in the OS. The mode label survives, raised 13dp so it clears the cut with room.
+> * **The tap target is the exposed 48dp band only.** This is not cosmetic: the console panel has a
+>   background but no `pointerInput`, so it does **not** consume touches — a clickable on the whole
+>   disc would have kept taking taps from under an opaque panel, and tapping the console's own
+>   "CORE SYMMETRY" corner would silently have cycled the camera mode. Drawn-behind has to mean
+>   out-of-reach behind.
+>
+> **QUARK — a second entrance, from the launcher's Vitality panel (Director QOL call).**
+> Until now the only way to reach QUARK was the floating trigger, and that trigger is a
+> `SYSTEM_ALERT_WINDOW` overlay service — so the Operator had to leave the OS, grant "draw over other
+> apps" in Android Settings and come back before the assistant existed at all. **That gate was never
+> real for QUARK herself:** `QuarkAssistantActivity` is an ordinary Activity in this same process and
+> needs no permission whatsoever. The launcher simply had no door to it. Added as **one cell spanning
+> both columns** on a third row of the Vitality shade (Director's pick over a paired 3×2 grid or
+> replacing LOCK): at half width it would read as a fifth utility toggle beside
+> Stealth/Phosphor/Beacon/Lock, and she is not one, and a lone half-width cell would leave a hole.
+> Deliberately **not** an `ActionCell` — those carry a `[●] STATUS` state affordance and this is a
+> doorway, not a toggle. Tapping it stows the shade first, so returning from QUARK lands on a clean
+> HOME.
+>
+> **Build note:** the first local build failed on
+> `:optics:bundleLibCompileToJarDebug → FileSystemException … classes.jar`. Not a code error — the
+> Kotlin compile had already passed in all four touched modules. A **stale Gradle daemon** held the
+> jar open; `gradlew --stop`, delete the jar, rebuild. Worth knowing before anyone chases a phantom
+> compile failure on the locale-garbled message.
+>
+> ### The house-control sweep — the RADIO defect, found in three more modules
+>
+> Round 3 fixed RADIO after the Director's note that "the design language seems to differ from the
+> other main modules". The cause was Material3 controls, not corner radius. A repo sweep this round
+> found the same defect in **OPTICS (5 Material `Switch`, 3 `Slider`, 3 `Button`), FILES (8 `Button`
+> and 3 Material `AlertDialog`s — which `CLAUDE.md` bans by name) and AUDIO (6 `Button`)**, plus 67
+> `RoundedCornerShape` between them and **6 `Toast.makeText` in CAM**, the only Toasts in the repo.
+>
+> **New: `:app-shell/HouseControls.kt`.** Fixing three modules the way RADIO was fixed would
+> hand-roll the same Box+border+clickable idiom a fifth, sixth and seventh time — the same
+> single-source failure this OS keeps rediscovering (APPS-grid icons, phosphor hue, the atom mark,
+> the HOME affordance). The idiom is written down **once** now, beside `SteppedSlider` and
+> `SegmentedGauge`: `QuantumButton` (+`ButtonEmphasis`), `QuantumToggle`, `QuantumDialog`
+> (+`RowScopeActions`), `QuantumTextField`, `QuantumNotice`. Nothing in the file knows the active
+> hue; every call site passes its own tokens.
+>
+> **Why each Material control had to go, recorded so it is not re-argued per module:**
+> * **`Switch`** — a fully-rounded pill track with a thumb that *slides*: rounded shape language AND
+>   interpolated motion, both of the house style's "no" answers in one widget. OPTICS wore five
+>   colour overrides trying to talk it out of looking like one. Now the `[●]`/`[ ]` bracket the
+>   launcher's Vitality cells already use.
+> * **`Slider`** — same, plus `SteppedSlider` already existed. Contrast / exposure / grain / focus
+>   ring all map their own range onto its normalised 0..1. **The focus ring especially**: a focus ring
+>   on a real body clicks, it does not glide.
+> * **`AlertDialog`** — recolouring one with `containerColor = Phosphor.Crt` does not make it house.
+>   It keeps Material's rounded container, its own slots and scale, and — the part that mattered — it
+>   opens a **real platform window**, so it renders outside the CRT falloff and outside
+>   `engageFieldUnitDisplay()`. Same class of defect as the system bars the first hardware pass found.
+>   `QuantumDialog` is an in-tree overlay for exactly that reason, and it does **not** dismiss on
+>   outside tap: a field instrument asks a question and waits for an answer.
+> * **`OutlinedTextField`** — rounded outline plus a label that *animates* from placeholder into a
+>   notch. FILES had one with both border colours forced to `Transparent` and five colour overrides:
+>   a Material control being argued out of looking like one, still keeping its own minimums.
+> * **`Toast`** — drawn by the SYSTEM in its own window: grey Material capsule, platform font,
+>   outside the CRT treatment, appearing exactly when the Operator is looking at the viewfinder. The
+>   copy was wrong too — "Exposure failed. Try again." is sentence case addressed to nobody, in an OS
+>   that speaks terse upper-case telemetry to the Operator.
+> * **Solid fills** — three buttons (FILES `SAVE`, OPTICS `SECURE & DISMISS`, `FIX EMULSION`) were
+>   solid phosphor with CRT-black text, the only filled controls in the OS. Border-and-ground now,
+>   with the bracket carrying the emphasis.
+> * **`CircularProgressIndicator`** in OPTICS' develop console — a smoothly spinning ring, i.e. the
+>   generic spinner the house style rules out. The button states what it is doing and disables itself.
+> * **`RoundedCornerShape` → `CutCornerShape`** across OPTICS (32), AUDIO (16), FILES (4) and
+>   **SIGNAL (4, which the first count missed)**. **One regression I introduced and caught:** a blanket
+>   replace turned AUDIO's transport keys from `RoundedCornerShape(50)` — perfect circles — into 50%
+>   chamfers, i.e. diamonds. They are 4dp cuts now. Percentage-based corner shapes do not survive a
+>   find-and-replace.
+>
+> **Verified after, repo-wide: 0 Material controls, 0 Toasts, 0 `RoundedCornerShape`, 0
+> `OutlinedTextField`.** 28 now-dead imports pruned.
+>
+> ### Adaptive chrome — the no-dependency half
+>
+> The App Shell chrome had had no adaptive pass at all; C2 fixed the avatar's framing and was scoped
+> to that. New `ChromeMetrics` / `rememberChromeMetrics()` scale the nameplate and channel strip off
+> the **measured width** (same reasoning C2 recorded for rejecting `WindowSizeClass`). The break is at
+> 600dp and **the compact branch returns exactly the previous values**, so nothing on the cover screen
+> or any ordinary phone can move — only the unfolded display and tablets change. That is deliberate:
+> it keeps this off the risk surface of the build being tested.
+>
+> **NOT done, and flagged rather than smuggled in: hinge avoidance.** There is still no
+> `FoldingFeature` awareness anywhere, so centred content on the inner display still lands across the
+> fold. That genuinely requires adding **`androidx.window`** — a new dependency against a pinned
+> toolchain, which is not a thing to resolve immediately before a test round. Next session's job.
+>
+> ### Glyph vocabulary: 59/60 live, now 60/60
+>
+> A full audit found exactly **one** unreachable entry, `Glyph.Shutter`. Retired on the same ruling
+> `ModeToggle` got: CAM's shutter release is a bespoke Canvas control (knurled 24-tick collar that
+> scales on press, built to read as a Leica body's release) — a deliberate design choice, not a gap
+> waiting on an icon. The removal comment records the geometry so it can be restored from git rather
+> than redrawn.
+>
+> ### Build environment
+>
+> `org.gradle.vfs.watch=false` added to `gradle.properties`. Local builds repeatedly failed with
+> `FileSystemException … classes.jar` on `:optics` and `:app-shell`'s `bundleLibCompileToJarDebug` — a
+> stale daemon holding the output jar. **It reduced but did not eliminate the lock**: the remedy when
+> it recurs is still `gradlew --stop`, delete the jar, rebuild. Not a code error; the Kotlin compile
+> passes first.
+
+> **QUARK weights — `MANAGE WEIGHTS` did not work, and the cause is two linked bugs, not one.**
+> Reported as "the fresh start only prompted me once; once I skip it there is no way back, and
+> MANAGE WEIGHTS on the QUARK panel does nothing." Both symptoms, one root:
+> * The panel's guard was `!killSwitchActive && (!brainLoaded || forceAcquisition)`. **CONTINUE
+>   OFFLINE ("skip") engages the kill switch** — and the kill switch was also the outer conjunct of
+>   the only condition that shows the panel. So skipping once latched the door shut: `forceAcquisition`
+>   sat *inside* the parentheses and could never overrule a `!killSwitchActive` that had already gone
+>   false. MANAGE WEIGHTS set a flag the guard outvoted. Now `(!brainLoaded && !killSwitchActive) ||
+>   forceAcquisition` — an explicit override, outside the kill-switch term.
+> * **`forceAcquisition` was never set back to false anywhere in the file.** Even once the guard let
+>   the panel open it would have been the only thing on screen — no conversation, no rail, no return.
+>   Added a `[ RETURN ]` control (offered only when there is something to return to) and an auto-close
+>   on successful load.
+> * The reason it never recovered on its own: nothing here is persisted, but `QuantumRuntime` is a
+>   **process singleton and the launcher is the HOME app**, so the process effectively never dies and
+>   the flag never reset.
+> * The panel header also assumed absence ("HER NEURAL WEIGHTS ARE NOT YET ON THIS DEVICE") — opened
+>   on demand with a healthy brain it would have said that while she was answering. Now conditional.
+>
+> **The LLM picker was reworked, not just unbroken (Director call).** Three forks were put to the
+> Director rather than assumed; all three are recorded here so they do not get re-litigated.
+> * **Several models coexist, switching is instant.** The old shape had exactly ONE slot and it was a
+>   `const val MODEL_FILENAME`, so *every* import — whatever file was picked — was copied to that one
+>   name. Import an E4B and the app stored it as the E2B and every readout lied; there was no concept
+>   of "which model is loaded" at all, and side-loading anything else meant renaming the file by hand
+>   to match a constant. Replaced by `QuarkModel` + `QuarkModelCatalog` (GEMMA_4_E2B, GEMMA_4_E4B, and
+>   an open CUSTOM slot that takes the picked file's own name as its label). Files live in
+>   `filesDir/models/` under their **own** names, the active id persists in the brain's own
+>   SharedPreferences, and `setActiveModel()` unloads before switching so two multi-GB engines are
+>   never resident at once.
+> * **The URL download path is REMOVED, not disabled.** Reasons recorded in the module header so it is
+>   not re-added by reflex: Gemma's weights are gated behind accepting Google's terms, so re-hosting
+>   them is a licensing question this project does not want to own; HuggingFace will not serve a gated
+>   repo to a plain GET without an auth token; and the implementation had neither resume nor checksum,
+>   so a dropped connection at 90% of 2.6 GB started again from zero. `downloadModel`, `DOWNLOAD_URL`,
+>   `hasNetwork`, `BrainReadyState.NoNetwork` and the ACQUIRE WEIGHTS control are all gone. IMPORT is
+>   the documented primary path.
+> * **One WEIGHTS screen inside QUARK**, with two entrances (first run auto-presents it; MANAGE
+>   WEIGHTS opens it). One row per catalogue slot, and the controls a row offers depend on its state —
+>   `[ SELECT ]`/DELETE when installed, PICK FILE/IMPORT when absent. Offering every control always is
+>   precisely how the old panel ended up advertising a download button that could never succeed.
+>
+> **Three real defects fixed in passing, each of which would have surfaced on the first E4B import:**
+> * **Import progress measured against a constant.** `total` was the hardcoded 2.59 GB even for a URI
+>   import, so anything larger drove the bar to 100% partway through and left it there while the copy
+>   continued. Size now comes from the content resolver (`OpenableColumns.SIZE`).
+> * **Nothing validated the file at import time.** `isPresent` was `exists() && length > 1 MB`, so a
+>   wrong or truncated pick was accepted, auto-loaded, and only failed inside the inference engine.
+>   Rejected at import now, with the temp file cleaned up.
+> * **A legacy-model migration was required and is included.** The old build kept its model at
+>   `filesDir/<name>`; the catalogue looks in `filesDir/models/<name>`. Without a migration this
+>   update would have **orphaned the 2.6 GB the Director already imported** and asked for weights that
+>   were on the device. `migrateLegacyModel()` renames (not copies — these files are large enough that
+>   a copy could fail for space) on first run.
+>
+> **Renames that ripple:** `BrainReadyState.Downloading` → `Transferring`, `Downloaded` → `Present`,
+> `NoNetwork` removed. `QuarkAiAssistBridge` updated to match. Every transfer is now a local file copy,
+> and a readout saying "downloading" while copying from the device's own storage is a small lie.
+>
+> **Still open on this:** the catalogue's `approxBytes`/`note` for E4B are placeholders for a
+> not-yet-imported model and are used only for the ABSENT readout — correct them from the real file
+> when one is on hand. The CUSTOM slot deliberately carries no size claim.
+
+> **C1 is CLOSED by Director ruling, not by measurement.** The two house-style departures — the 320 ms
+> state crossfade and the AMBIENT loop — were blocked on a battery number for four sessions. The
+> Director's verdict from real use: looks good, no drastic battery drop observed. **They keep.** Also
+> confirmed by code read: they were right that there is no in-app swap — `QuarkAssistantActivity:281`
+> calls `QuarkProjection(modifier = ...)` with all defaults, and `ambient` defaults to `true`. The
+> RENDER / FRAMING / AMBIENT controls exist only in `QuarkAvatarActivity`'s `DemoControlRow`, which is
+> the dev surface. AMBIENT is hardcoded on in the shipped OS surface — fine under this ruling, but
+> worth knowing it is not Operator-reachable.
+>
+> **Phosphor-sync is CLOSED.** Director confirms it has worked correctly since the fix. The item that
+> "did not reproduce" is retired; the earlier `PhosphorHueRuntime` single-source fix was the fix.
+>
+> **Director actions (Fold 6):** the four items above, plus two look calls this pass opened —
+> (1) the console panel is `Phosphor.Crt.copy(alpha = 0.85f)`, so the buried part of the dial will
+> **ghost through at ~15%** rather than vanishing. That may read as smoked glass (good) or as dirt
+> (bad); it is a hardware judgement. (2) Whether the exposed band alone is a comfortable thumb target
+> at 72×48dp.
+
+---
+
+## Fold 6 round 3 (previous)
+**Milestone:** Fold 6 round 3 — six defects from the sideload of the glyph-sweep/icon-pack
 build, all fixed. Two in RADIO, one on the floating trigger, three in CAM. `test` + `assembleDebug`
 green; **86 unit tests, 0 failures**; the glyph sweep re-verified at **0 remaining marks** after the
 restyle.

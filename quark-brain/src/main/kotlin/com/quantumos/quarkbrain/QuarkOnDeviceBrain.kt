@@ -1,9 +1,8 @@
 package com.quantumos.quarkbrain
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.net.Uri
+import android.provider.OpenableColumns
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
@@ -19,8 +18,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 
 /*
  * QUARK on-device brain — Gemma 4 E2B-IT, LiteRT/MediaPipe format. Built in QUARK Phase 1 (Decision
@@ -33,37 +30,101 @@ import java.net.URL
  *
  * Runtime: Google AI Edge (MediaPipe LlmInference / LiteRT), Kotlin bindings.
  *
- * Model acquisition (first run, see QuarkAiAssistBridge / the Assistant View's acquisition panel):
- *   1. Automatic download from DOWNLOAD_URL if set — progress shown CRT-styled in the UI.
- *   2. Side-load: push the .litertlm to the app's external files dir, then tap IMPORT:
+ * Model acquisition (see the WEIGHTS screen in the Assistant View):
+ *   1. PICK FILE: the system document picker, no adb and no computer required. This is the primary
+ *      and documented path.
+ *   2. Side-load: push the .litertlm to the app's external files dir under the catalog filename for
+ *      the slot you are filling, then tap IMPORT:
  *        adb push gemma-4-e2b-it.litertlm /sdcard/Android/data/com.quantumos.shell/files/
- *   3. PICK FILE: the system document picker, no adb/computer required.
- *   4. The model file survives app updates (internal storage, not the APK).
+ *   3. Models live in filesDir/models/ under their OWN names, so several can be installed at once
+ *      and switching between them is instant -- no re-import of several GB to go back.
+ *   4. They survive app updates (internal storage, not the APK).
  *
- * To obtain the model file:
- *   - Accept Gemma's Terms of Use at kaggle.com/models/google/gemma (or HuggingFace's model card)
- *   - Download the LiteRT-LM format variant: google/gemma-4-E2B-it -> gemma-4-E2B-it.litertlm
- *   - Host it at a reachable URL, OR use PICK FILE / side-load above.
+ * There is deliberately NO URL download path (Director call, Fold 6 round 4). It was removed rather
+ * than left disabled. Three reasons, recorded so it does not get re-added by reflex: Gemma's weights
+ * are gated behind accepting Google's terms, so re-hosting them is a licensing question this project
+ * does not want to own; HuggingFace's own URL will not serve a gated repo to a plain GET without an
+ * auth token; and the implementation that existed had neither resume nor checksum, so a dropped
+ * connection at 90% of 2.6 GB started again from zero. Import already works.
+ *
+ * To obtain a model file:
+ *   - Accept Gemma's Terms of Use at kaggle.com/models/google/gemma (or the HuggingFace model card)
+ *   - Download the LiteRT-LM format variant, then PICK FILE or side-load it.
  */
 
-object QuarkModelConfig {
-    // Set to a hosted URL once the model is obtained and provisioned.
-    // Leave blank to disable programmatic download — use PICK FILE or side-load instead.
-    const val DOWNLOAD_URL: String = ""
+/*
+ * One entry in the model catalogue.
+ *
+ * This exists because the previous shape could not express what the Director is about to need. It
+ * was a single `const val MODEL_FILENAME`, and EVERY import -- whatever file was picked -- was
+ * copied to that one name. Import an E4B and the app stored it as the E2B and every readout lied;
+ * there was no concept of "which model is loaded" at all. Side-loading anything else meant renaming
+ * the file by hand to match a constant.
+ */
+data class QuarkModel(
+    val id: String,           // stable key; this is what gets persisted, never the filename
+    val displayName: String,
+    val fileName: String,
+    val approxBytes: Long,    // used ONLY for the not-yet-installed readout; real transfers measure
+    val note: String,
+)
 
-    // Gemma 4 E2B-IT, generic LiteRT variant (works on any device incl. Fold 6 SM8650).
-    // Source: HuggingFace → google/gemma-4-E2B-it → gemma-4-E2B-it.litertlm
-    const val MODEL_FILENAME = "gemma-4-e2b-it.litertlm"
-    const val APPROX_SIZE_BYTES = 2590L * 1024 * 1024  // ~2.59 GB for progress display
+object QuarkModelCatalog {
+    // The field default. Chosen for the Fold 6's hardware budget.
+    val GEMMA_4_E2B = QuarkModel(
+        id = "gemma4-e2b",
+        displayName = "GEMMA 4 · E2B-IT",
+        fileName = "gemma-4-e2b-it.litertlm",
+        approxBytes = 2590L * 1024 * 1024,
+        note = "FIELD DEFAULT · SIZED FOR FOLD 6",
+    )
+
+    // The expected upgrade once the unit changes. Larger; wants more RAM headroom.
+    val GEMMA_4_E4B = QuarkModel(
+        id = "gemma4-e4b",
+        displayName = "GEMMA 4 · E4B-IT",
+        fileName = "gemma-4-e4b-it.litertlm",
+        approxBytes = 4400L * 1024 * 1024,
+        note = "HEAVIER · WANTS MORE RAM HEADROOM",
+    )
+
+    /*
+     * The open slot -- anything else in LiteRT-LM format, whatever it turns out to be by the time the
+     * unit changes. Deliberately generic: the catalogue does not pretend to know the size or the
+     * requirements of a model that does not exist yet, so `approxBytes` is 0 and the real figure is
+     * read off the file at import time.
+     */
+    val CUSTOM = QuarkModel(
+        id = "custom",
+        displayName = "IMPORTED",
+        fileName = "custom.litertlm",
+        approxBytes = 0L,
+        note = "ANY LITERTLM · MEASURED ON IMPORT",
+    )
+
+    val all: List<QuarkModel> = listOf(GEMMA_4_E2B, GEMMA_4_E4B, CUSTOM)
+    val default: QuarkModel = GEMMA_4_E2B
+    fun byId(id: String?): QuarkModel = all.firstOrNull { it.id == id } ?: default
+}
+
+private object LegacyModelConfig {
+    // Where the single-slot build kept its one model: filesDir/<name>, not filesDir/models/<name>.
+    // Kept ONLY so an existing install can be migrated on first run instead of silently orphaning a
+    // model the Operator already spent 2.6 GB importing.
+    const val LEGACY_FILENAME = "gemma-4-e2b-it.litertlm"
 }
 
 sealed interface BrainReadyState {
     data object Idle : BrainReadyState
-    data class Downloading(val fraction: Float, val bytesRead: Long, val total: Long) : BrainReadyState
-    data object Downloaded : BrainReadyState
+    // Was `Downloading`. Renamed with the URL path: every transfer is now a local file copy, and a
+    // progress readout that says "downloading" while copying from the device's own storage is a
+    // small lie the Operator would have to decode.
+    data class Transferring(val fraction: Float, val bytesRead: Long, val total: Long) : BrainReadyState
+    // Was `Downloaded`. Means "the file is on disk and not yet loaded", which is now reachable
+    // without anything ever having been downloaded.
+    data object Present : BrainReadyState
     data object Loading : BrainReadyState
     data object Loaded : BrainReadyState
-    data object NoNetwork : BrainReadyState
     data class Err(val message: String) : BrainReadyState
 }
 
@@ -120,14 +181,68 @@ Stay in character at all times. Keep the Operator vital.
     private val _state = MutableStateFlow<BrainReadyState>(BrainReadyState.Idle)
     val state: StateFlow<BrainReadyState> = _state.asStateFlow()
 
-    // Internal (app-private) model file — survives app updates, hidden from other apps.
-    val modelFile: File = File(context.filesDir, QuarkModelConfig.MODEL_FILENAME)
+    // The brain owns its own preferences rather than reaching for :app's SettingsStore -- :quark-brain
+    // is depended on BY :app (and by :comms/:files), so it cannot depend back without a cycle.
+    private val prefs = context.getSharedPreferences("quark_brain", Context.MODE_PRIVATE)
 
-    // External app files dir — writable by adb push without MANAGE_EXTERNAL_STORAGE permission.
-    val externalImportFile: File
-        get() = File(context.getExternalFilesDir(null), QuarkModelConfig.MODEL_FILENAME)
+    // Models live in their own directory under their OWN names, which is what lets several be
+    // installed at once and switched between instantly (Director call: no re-importing several GB
+    // just to go back to the model that worked).
+    val modelsDir: File = File(context.filesDir, "models").apply { mkdirs() }
 
-    val isPresent: Boolean get() = modelFile.exists() && modelFile.length() > 1_000_000L
+    private val _activeModel = MutableStateFlow(QuarkModelCatalog.byId(prefs.getString(KEY_ACTIVE, null)))
+    val activeModel: StateFlow<QuarkModel> = _activeModel.asStateFlow()
+
+    // What the Operator actually picked for the CUSTOM slot, so the UI can name it rather than
+    // calling everything "IMPORTED". Purely a label; the file is still custom.litertlm.
+    private val _customLabel = MutableStateFlow(prefs.getString(KEY_CUSTOM_LABEL, "") ?: "")
+    val customLabel: StateFlow<String> = _customLabel.asStateFlow()
+
+    // Which catalogue entries have a usable file on disk. A StateFlow rather than a computed
+    // property because the WEIGHTS screen has to repaint the moment an import lands.
+    private val _installed = MutableStateFlow<Set<String>>(emptySet())
+    val installed: StateFlow<Set<String>> = _installed.asStateFlow()
+
+    init {
+        migrateLegacyModel()
+        refreshInstalled()
+    }
+
+    /*
+     * One-time move of the single-slot build's model into the new layout.
+     *
+     * Without this, shipping the catalogue would ORPHAN a model the Operator already imported: the
+     * file would still be sitting in filesDir/ while the app looked in filesDir/models/, so QUARK
+     * would come up asking for weights that are already on the device. A rename, not a copy --
+     * these files are multi-gigabyte and a copy could fail for space on a device that has exactly
+     * enough room for one.
+     */
+    private fun migrateLegacyModel() {
+        val legacy = File(context.filesDir, LegacyModelConfig.LEGACY_FILENAME)
+        if (!legacy.exists() || legacy.length() < MIN_USABLE_BYTES) return
+        val target = fileFor(QuarkModelCatalog.GEMMA_4_E2B)
+        if (target.exists()) return
+        runCatching { legacy.renameTo(target) }
+    }
+
+    fun fileFor(model: QuarkModel): File = File(modelsDir, model.fileName)
+
+    // The side-load drop point for a given slot: writable by adb push with no permission.
+    fun externalImportFileFor(model: QuarkModel): File =
+        File(context.getExternalFilesDir(null), model.fileName)
+
+    fun isInstalled(model: QuarkModel): Boolean =
+        fileFor(model).let { it.exists() && it.length() > MIN_USABLE_BYTES }
+
+    fun installedBytes(model: QuarkModel): Long =
+        fileFor(model).let { if (it.exists()) it.length() else 0L }
+
+    private fun refreshInstalled() {
+        _installed.value = QuarkModelCatalog.all.filter { isInstalled(it) }.map { it.id }.toSet()
+    }
+
+    val modelFile: File get() = fileFor(_activeModel.value)
+    val isPresent: Boolean get() = isInstalled(_activeModel.value)
     val isLoaded: Boolean get() = _engine != null && _conversation != null
 
     private var _engine: Engine? = null
@@ -137,107 +252,149 @@ Stay in character at all times. Keep the Operator vital.
     // prepending the full prompt text to the very first message the model sees.
     private var _personaInjected = false
 
-    // ---------- acquisition ----------
+    // ---------- slot selection ----------
 
-    fun downloadModel() {
-        if (_state.value is BrainReadyState.Downloading) return
-        val url = QuarkModelConfig.DOWNLOAD_URL
-        if (url.isBlank()) {
-            _state.value = BrainReadyState.Err(
-                "NO DOWNLOAD URL CONFIGURED\n" +
-                "Side-load: adb push model.bin\n" +
-                "/sdcard/Android/data/com.quantumos.shell/files/"
-            )
-            return
-        }
-        if (!hasNetwork()) { _state.value = BrainReadyState.NoNetwork; return }
-        scope.launch(Dispatchers.IO) {
-            try {
-                val total = QuarkModelConfig.APPROX_SIZE_BYTES
-                _state.value = BrainReadyState.Downloading(0f, 0L, total)
-                val conn = URL(url).openConnection() as HttpURLConnection
-                conn.connectTimeout = 30_000
-                conn.readTimeout = 120_000
-                conn.connect()
-                val reported = conn.contentLengthLong.takeIf { it > 0L } ?: total
-                val tmp = File(context.filesDir, "${QuarkModelConfig.MODEL_FILENAME}.tmp")
-                conn.inputStream.use { inp ->
-                    tmp.outputStream().use { out ->
-                        val buf = ByteArray(65_536)
-                        var read = 0L; var n: Int
-                        while (inp.read(buf).also { n = it } >= 0) {
-                            out.write(buf, 0, n); read += n
-                            _state.value = BrainReadyState.Downloading(
-                                (read.toFloat() / reported).coerceIn(0f, 1f), read, reported
-                            )
-                        }
-                    }
-                }
-                tmp.renameTo(modelFile)
-                _state.value = BrainReadyState.Downloaded
-            } catch (e: Exception) {
-                _state.value = BrainReadyState.Err("DOWNLOAD FAILED: ${e.message?.take(80)}")
-            }
-        }
+    /*
+     * Switch the active slot. Unloads whatever is currently in memory first -- two multi-gigabyte
+     * engines must never be resident at once, and the old Engine holds native memory that will not
+     * be reclaimed just because the Kotlin reference was dropped.
+     *
+     * Does NOT load the new one; the caller decides when.
+     */
+    fun setActiveModel(model: QuarkModel) {
+        if (model.id == _activeModel.value.id) return
+        unload()
+        _activeModel.value = model
+        prefs.edit().putString(KEY_ACTIVE, model.id).apply()
+        refreshInstalled()
+        _state.value = if (isInstalled(model)) BrainReadyState.Present else BrainReadyState.Idle
     }
 
-    // Import model from any URI the system file picker returns — no permission needed on API 33+.
-    fun importFromUri(uri: Uri) {
-        if (_state.value is BrainReadyState.Downloading || _state.value is BrainReadyState.Loading) return
+    fun unload() {
+        runCatching { _conversation?.close() }
+        _conversation = null
+        _engine = null
+        _personaInjected = false
+        _state.value = BrainReadyState.Idle
+    }
+
+    /*
+     * Remove one model's file. Necessary rather than optional now that slots coexist: two Gemma
+     * variants together are several gigabytes, and without this the only way to reclaim that space
+     * would be clearing the app's data -- which would take the voice model and every setting too.
+     */
+    fun deleteModel(model: QuarkModel) {
+        if (model.id == _activeModel.value.id) unload()
+        runCatching { fileFor(model).delete() }
+        if (model.id == QuarkModelCatalog.CUSTOM.id) {
+            _customLabel.value = ""
+            prefs.edit().remove(KEY_CUSTOM_LABEL).apply()
+        }
+        refreshInstalled()
+    }
+
+    // ---------- acquisition ----------
+
+    /*
+     * Import into [target] from any URI the system picker returns. No permission needed on API 33+.
+     *
+     * The size comes from the CONTENT RESOLVER, not from a constant. The single-slot build measured
+     * every transfer against a hardcoded 2.59 GB, so importing anything larger drove the progress
+     * bar to 100% partway through and left it sitting there while the copy carried on -- exactly the
+     * failure the first E4B import would have hit.
+     */
+    fun importFromUri(uri: Uri, target: QuarkModel = _activeModel.value) {
+        if (isBusy()) return
         scope.launch(Dispatchers.IO) {
             try {
-                val total = QuarkModelConfig.APPROX_SIZE_BYTES
-                _state.value = BrainReadyState.Downloading(0f, 0L, total)
-                val tmp = File(context.filesDir, "${QuarkModelConfig.MODEL_FILENAME}.tmp")
+                val total = resolveSize(uri) ?: target.approxBytes
+                _state.value = BrainReadyState.Transferring(0f, 0L, total)
+                val tmp = File(modelsDir, target.fileName + ".tmp")
                 context.contentResolver.openInputStream(uri)?.use { inp ->
                     tmp.outputStream().use { out ->
                         val buf = ByteArray(65_536)
                         var read = 0L; var n: Int
                         while (inp.read(buf).also { n = it } >= 0) {
                             out.write(buf, 0, n); read += n
-                            _state.value = BrainReadyState.Downloading(
-                                (read.toFloat() / total).coerceIn(0f, 1f), read, total
-                            )
+                            val frac = if (total > 0L) (read.toFloat() / total).coerceIn(0f, 1f) else 0f
+                            _state.value = BrainReadyState.Transferring(frac, read, total)
                         }
                     }
                 } ?: run {
+                    tmp.delete()
                     _state.value = BrainReadyState.Err("CANNOT OPEN FILE\nTry a different file manager app.")
                     return@launch
                 }
-                tmp.renameTo(modelFile)
-                _state.value = BrainReadyState.Downloaded
+                // Reject at IMPORT time. The single-slot build accepted anything, auto-loaded it, and
+                // let it fail inside the inference engine with whatever that threw.
+                if (tmp.length() < MIN_USABLE_BYTES) {
+                    tmp.delete()
+                    _state.value = BrainReadyState.Err("FILE TOO SMALL TO BE A MODEL\nCheck the file and retry.")
+                    return@launch
+                }
+                tmp.renameTo(fileFor(target))
+                if (target.id == QuarkModelCatalog.CUSTOM.id) {
+                    val label = resolveName(uri)
+                    if (!label.isNullOrBlank()) {
+                        _customLabel.value = label
+                        prefs.edit().putString(KEY_CUSTOM_LABEL, label).apply()
+                    }
+                }
+                refreshInstalled()
+                _state.value = BrainReadyState.Present
             } catch (e: Exception) {
-                _state.value = BrainReadyState.Err("IMPORT FAILED: ${e.message?.take(80)}")
+                _state.value = BrainReadyState.Err("IMPORT FAILED: " + (e.message?.take(80) ?: ""))
             }
         }
     }
 
-    // Copy model from the external import location (side-load path, no permission needed).
-    fun importFromExternal() {
-        val src = externalImportFile
+    // Copy into [target] from the adb-push location (no permission needed).
+    fun importFromExternal(target: QuarkModel = _activeModel.value) {
+        if (isBusy()) return
+        val src = externalImportFileFor(target)
         if (!src.exists()) {
             _state.value = BrainReadyState.Err(
-                "FILE NOT FOUND AT\n${src.path}\n\nPush model via adb, then retry."
+                "FILE NOT FOUND AT\n" + src.path + "\nPush the model under that exact name, then retry."
             )
             return
         }
         scope.launch(Dispatchers.IO) {
             try {
                 val size = src.length()
-                _state.value = BrainReadyState.Downloading(0f, 0L, size)
-                src.copyTo(modelFile, overwrite = true)
-                _state.value = BrainReadyState.Downloaded
+                _state.value = BrainReadyState.Transferring(0f, 0L, size)
+                src.copyTo(fileFor(target), overwrite = true)
+                refreshInstalled()
+                _state.value = BrainReadyState.Present
             } catch (e: Exception) {
-                _state.value = BrainReadyState.Err("IMPORT FAILED: ${e.message?.take(80)}")
+                _state.value = BrainReadyState.Err("IMPORT FAILED: " + (e.message?.take(80) ?: ""))
             }
         }
     }
+
+    private fun isBusy(): Boolean =
+        _state.value is BrainReadyState.Transferring || _state.value is BrainReadyState.Loading
+
+    private fun resolveSize(uri: Uri): Long = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(OpenableColumns.SIZE)
+            if (idx >= 0 && c.moveToFirst() && !c.isNull(idx)) c.getLong(idx) else 0L
+        } ?: 0L
+    }.getOrDefault(0L)
+
+    private fun resolveName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+        }
+    }.getOrNull()
 
     // ---------- loading ----------
 
     suspend fun loadModel(): Boolean = withContext(Dispatchers.IO) {
         if (isLoaded) { _state.value = BrainReadyState.Loaded; return@withContext true }
         if (!isPresent) return@withContext false
+        // modelFile resolves through the ACTIVE slot, so switching models is honoured here with no
+        // other change to the load path.
         _state.value = BrainReadyState.Loading
         return@withContext try {
             val eng = Engine(EngineConfig(
@@ -308,10 +465,10 @@ Stay in character at all times. Keep the Operator vital.
 
     // ---------- helpers ----------
 
-    private fun hasNetwork(): Boolean {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return false
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    private companion object {
+        // Below this a file cannot be a model; it is a truncated transfer or the wrong file.
+        const val MIN_USABLE_BYTES = 1_000_000L
+        const val KEY_ACTIVE = "active_model_id"
+        const val KEY_CUSTOM_LABEL = "custom_model_label"
     }
 }

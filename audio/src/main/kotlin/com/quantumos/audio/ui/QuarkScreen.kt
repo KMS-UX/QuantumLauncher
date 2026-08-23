@@ -12,10 +12,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,6 +32,8 @@ import com.quantumos.appshell.Phosphor
 import com.quantumos.audio.AudioViewModel
 import com.quantumos.core.QuarkReflexPosture
 import kotlinx.coroutines.launch
+import com.quantumos.appshell.QuantumButton
+import com.quantumos.appshell.ButtonEmphasis
 
 /*
  * QUARK -- AUDIO's own local reactive-mascot tab (a small per-app flavor feature, distinct from the
@@ -84,7 +84,7 @@ fun QuarkScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(90.dp)
-                .border(width = 1.dp, color = themeColor, shape = RoundedCornerShape(4.dp))
+                .border(width = 1.dp, color = themeColor, shape = CutCornerShape(4.dp))
                 .background(Phosphor.Crt)
                 .padding(10.dp)
         ) {
@@ -179,20 +179,19 @@ fun CommandButton(
     outlineColor: Color = themeColor,
     onClick: () -> Unit
 ) {
-    Button(
+    // Was a Material Button with a Transparent container and a hand-drawn border -- the house
+    // idiom reached the long way round, and still carrying Material's ripple, elevation slot and
+    // 40dp content minimums (hence the explicit .height(44.dp) fighting them).
+    //
+    // `outlineColor` maps onto the shared control's dim slot, so a caller that passes a different
+    // outline still gets a differently-weighted button without inventing a colour.
+    QuantumButton(
+        label = label,
+        color = themeColor,
+        dimColor = outlineColor,
+        font = Fonts.ChakraPetch,
+        emphasis = if (outlineColor == themeColor) ButtonEmphasis.PRIMARY else ButtonEmphasis.SECONDARY,
+        modifier = modifier.height(44.dp),
         onClick = onClick,
-        colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
-        shape = RoundedCornerShape(4.dp),
-        modifier = modifier.height(44.dp).border(width = 1.dp, color = outlineColor, shape = RoundedCornerShape(4.dp))
-    ) {
-        Text(
-            text = label,
-            color = themeColor,
-            fontSize = 11.sp,
-            fontFamily = Fonts.ChakraPetch,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center,
-            maxLines = 1
-        )
-    }
+    )
 }
