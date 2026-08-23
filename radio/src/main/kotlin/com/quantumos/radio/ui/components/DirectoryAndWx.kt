@@ -206,6 +206,28 @@ fun WxSection(
         Spacer(Modifier.height(4.dp))
 
         val src = wx.alertSource
+
+        // A forced region says so, first and in --warn: everything below it describes somewhere the
+        // Operator may not be standing.
+        if (wx.regionForced) {
+            Text(
+                "REGION FORCED IN CONFIG — ${wx.region.label}, NOT YOUR POSITION",
+                color = Phosphor.Warn, fontFamily = font, fontSize = 9.sp,
+            )
+            Spacer(Modifier.height(4.dp))
+        }
+
+        /*
+         * FOUR OUTCOMES, FOUR LINES. This branch collapsed three of them into one on the first
+         * hardware outing: Japan's feed became fetchable, but the rendering was still keyed on
+         * OFFICIAL, so a fetched-and-empty BEST_EFFORT result fell to the final `else` and printed
+         * its SOURCE NOTE -- a label, with no verdict about warnings anywhere in it. Fetched and
+         * empty, never fetched, and fetched-but-unreadable all looked identical, which is the exact
+         * collapse the WxState type was built to prevent.
+         *
+         * The distinction that matters is between what a source SAID and what is TRUE:
+         * "NO WARNINGS IN FORCE" is a claim only Hong Kong's documented API has standing to make.
+         */
         when {
             wx.alerts.isNotEmpty() -> wx.alerts.forEach { a ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
@@ -214,15 +236,32 @@ fun WxSection(
                     Text(a.level, color = Phosphor.Warn, fontFamily = font, fontSize = 9.sp)
                 }
             }
+
+            // Asked, answered, and entitled to be believed.
             wx.alertsAreAuthoritative -> Text(
                 "NO WARNINGS IN FORCE — ${src?.note ?: ""}",
                 color = bright, fontFamily = font, fontSize = 10.sp
             )
-            src?.coverage == AlertCoverage.OFFICIAL -> Text(
-                // The source exists but did not answer. Must not read as "nothing in force".
+
+            // Asked and answered, by a feed that may be incomplete. REPORTED, not IN FORCE.
+            wx.alertsCheckedButUnofficial -> Column {
+                Text(
+                    "NO WARNINGS REPORTED",
+                    color = bright, fontFamily = font, fontSize = 10.sp
+                )
+                Text(
+                    "BEST EFFORT — ${src?.note ?: ""} — MAY BE INCOMPLETE",
+                    color = dim, fontFamily = font, fontSize = 9.sp
+                )
+            }
+
+            // A source exists and we could not read it. Must never read as "nothing in force".
+            wx.alertsUnreadable -> Text(
                 wx.error ?: "ALERT FEED UNREACHABLE — WARNING STATE UNKNOWN",
                 color = Phosphor.Warn, fontFamily = font, fontSize = 10.sp
             )
+
+            // No source at all for this region, which is a fact rather than a failure.
             else -> Text(
                 src?.note ?: "NO ALERT SOURCE FOR THIS REGION — FORECAST ONLY",
                 color = dim, fontFamily = font, fontSize = 10.sp

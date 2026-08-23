@@ -22,7 +22,7 @@ import androidx.compose.runtime.collectAsState
 import com.quantumos.appshell.Phosphor
 import com.quantumos.appshell.PhosphorHueRuntime
 import com.quantumos.appshell.QuantumStateRuntime
-import com.quantumos.appshell.SoundEngine
+import com.quantumos.appshell.SoundRuntime
 import com.quantumos.core.SoundCue
 import com.quantumos.quarkavatar.QuarkState
 import com.quantumos.quarkavatar.RenderMode
@@ -72,10 +72,11 @@ fun QuarkProjection(
 
     // B1 — the scan-in. Owned here rather than by the caller so every surface that shows her gets
     // the entrance for free and none of them can forget the boot cue.
-    val sound = remember { SoundEngine() }
+    // Was a SECOND SoundEngine, with its own AudioTrack and its own idea of stealth. One engine
+    // now, in `:app-shell`, which also reads stealth from the live state rather than being handed it.
     val progress = remember { Animatable(0f) }
     LaunchedEffect(replayKey) {
-        sound.play(SoundCue.BOOT_SWEEP, stealthNow)
+        SoundRuntime.play(SoundCue.BOOT_SWEEP)
         progress.snapTo(0f)
         progress.animateTo(1f, tween(MATERIALISE_MS, easing = LinearEasing))
     }

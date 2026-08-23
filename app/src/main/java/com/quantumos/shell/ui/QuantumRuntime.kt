@@ -10,6 +10,7 @@ import android.os.BatteryManager
 import android.os.SystemClock
 import com.quantumos.appshell.PhosphorHueRuntime
 import com.quantumos.appshell.SettingsStore
+import com.quantumos.appshell.SoundRuntime
 import com.quantumos.appshell.QuantumStateRuntime
 import com.quantumos.appshell.SoundEngine
 import com.quantumos.core.BootLifecycleState
@@ -61,8 +62,13 @@ object QuantumRuntime {
     val engine = QuantumStateEngine(appScope)
     val parser = QuarkParser(engine)
 
-    // M6 Step 4 — procedural sound, app-scoped so cues sound regardless of which Activity is foreground.
-    private val sound = SoundEngine()
+    /*
+     * Sound now routes through the SHARED `SoundRuntime` in :app-shell rather than a private engine.
+     *
+     * There were two engines before this: one here and one built by `QuarkProjection`, each with its
+     * own AudioTrack and its own idea of stealth. `SoundEngine` was moved to :app-shell in Phase 19
+     * precisely so every module could reach one, and the launcher never switched over.
+     */
 
     // UI-only connectivity label (transport type isn't part of core state) — shared so STATUS and
     // the assistant read one source.
@@ -88,9 +94,19 @@ object QuantumRuntime {
     // Not persisted across process death — matches every prior debug-scaffolding toggle in this repo
     // (deliberate: a stuck kill switch should not survive a restart, so a fresh process always tries
     // the real brain again unless the Operator re-engages it).
+    /*
+     * PERSISTED as of the settings-home round. It was process-only, and because the launcher is the
+     * HOME app the process effectively never dies -- so it behaved exactly as though it were
+     * persisted, right up until it did not. Same trap as the MANAGE WEIGHTS bug, where a flag was
+     * never reset because nothing ever restarted. Loaded in boot(); written on every toggle.
+     */
     private val _killSwitchActive = MutableStateFlow(false)
     val killSwitchActive: StateFlow<Boolean> = _killSwitchActive.asStateFlow()
-    fun toggleKillSwitch() { _killSwitchActive.value = !_killSwitchActive.value }
+
+    fun toggleKillSwitch() {
+        _killSwitchActive.value = !_killSwitchActive.value
+        appContext?.let { SettingsStore.saveKillSwitch(it, _killSwitchActive.value) }
+    }
 
     // ── Voice (QUARK Brain Promotion §4 — production default; Phase 2a/2b built + hardware-confirmed
     // this pipeline already) ──────────────────────────────────────────────────────────────────
@@ -117,6 +133,7 @@ object QuantumRuntime {
     fun setVoiceIdentity(identity: VoiceIdentity) {
         if (_voiceIdentity.value == identity) return
         _voiceIdentity.value = identity
+        appContext?.let { SettingsStore.saveVoiceIsH2(it, identity == VoiceIdentity.QUARK_H2) }
         rebuildVoiceEngine()
     }
 
@@ -201,6 +218,7 @@ object QuantumRuntime {
 
     fun toggleVoice() {
         _voiceEnabled.value = !_voiceEnabled.value
+        appContext?.let { SettingsStore.saveVoiceEnabled(it, _voiceEnabled.value) }
         if (_voiceEnabled.value) ensureVoiceEngineRunning()
     }
 
@@ -328,7 +346,16 @@ object QuantumRuntime {
         appContext?.let { ctx ->
             engine.setBootPace(SettingsStore.loadBootPace(ctx))
             engine.setDeploymentRegion(SettingsStore.loadRegion(ctx))
+            // QUARK's three, loaded before anything reads them. The voice engine is built later in
+            // this same method (initVoiceIfEnabled), so setting the identity here costs no rebuild.
+            _killSwitchActive.value = SettingsStore.loadKillSwitch(ctx)
+            _voiceEnabled.value = SettingsStore.loadVoiceEnabled(ctx)
+            _voiceIdentity.value =
+                if (SettingsStore.loadVoiceIsH2(ctx)) VoiceIdentity.QUARK_H2 else VoiceIdentity.PLACEHOLDER
             PhosphorHueRuntime.init(ctx)
+            // Loads the persisted CUES preference. Sound is otherwise on by default, so this only
+            // matters for an Operator who has turned it off -- and for them it matters a lot.
+            SoundRuntime.init(ctx)
             // B4: hand the one engine to the shared seam so DOCKED modules can read and drive real
             // state. Same shape, and the same reason, as PhosphorHueRuntime directly above.
             QuantumStateRuntime.publish(engine)
@@ -358,17 +385,17 @@ object QuantumRuntime {
         if (audioStarted) return
         audioStarted = true
         appScope.launch {
-            engine.audioCueStream.collect { token ->
-                sound.play(token, engine.masterState.value.environment.isStealthMode)
-            }
+            // The engine's own cue stream (boot ceremony, stealth transitions, phosphor sweeps)
+            // goes through the same shared runtime as every UI click, so there is one gate and one
+            // AudioTrack rather than a separate path for state-driven sound.
+            engine.audioCueStream.collect { token -> SoundRuntime.play(token) }
         }
     }
 
     // Direct cue for pure-UI feedback (keypad tick, select clunk) — still routed through the same
     // Stealth gate as the stream so muting stays consistent. Optional gain (0..1): the gear-reel's
     // detent click is the first caller to use it (Launcher Restructure Phase 2 ratchet feel).
-    fun playCue(token: String, gain: Float = 1f) =
-        sound.play(token, engine.masterState.value.environment.isStealthMode, gain)
+    fun playCue(token: String, gain: Float = 1f) = SoundRuntime.play(token, gain)
 
     // ---------- M3/M6 phosphor — cycle (Vitality panel's quick action) + persist in one place ----------
     // CONFIG and every docked module read/write PhosphorHueRuntime, the one process-wide live source
@@ -447,6 +474,29 @@ object QuantumRuntime {
         if (persistedPace != engine.masterState.value.bootPace) {
             engine.setBootPace(persistedPace)   // takes effect next cold boot; harmless to set now
         }
+
+        /*
+         * QUARK's three settings, added when CONFIG became the real settings home.
+         *
+         * They have to resync for the same reason region and boot pace do: CONFIG is a separate
+         * Activity writing the durable store, and this process outlives every visit to it. Without
+         * this, changing the voice in CONFIG would take effect only after a cold boot that, on the
+         * HOME app, never comes.
+         *
+         * Each is guarded on being different so a resume with nothing changed rebuilds nothing --
+         * `setVoiceIdentity` tears down and rebuilds the speech engine, which is not free.
+         */
+        val persistedKill = SettingsStore.loadKillSwitch(ctx)
+        if (persistedKill != _killSwitchActive.value) _killSwitchActive.value = persistedKill
+
+        val persistedVoice = SettingsStore.loadVoiceEnabled(ctx)
+        if (persistedVoice != _voiceEnabled.value) {
+            _voiceEnabled.value = persistedVoice
+            if (persistedVoice) ensureVoiceEngineRunning()
+        }
+
+        val persistedH2 = SettingsStore.loadVoiceIsH2(ctx)
+        setVoiceIdentity(if (persistedH2) VoiceIdentity.QUARK_H2 else VoiceIdentity.PLACEHOLDER)
     }
 
     /*

@@ -39,6 +39,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Text
+import com.quantumos.appshell.SoundRuntime
+import com.quantumos.core.SoundCue
 import com.quantumos.appshell.BackHomeAffordance
 import com.quantumos.appshell.Fonts
 import com.quantumos.appshell.Glyph
@@ -236,7 +238,7 @@ private fun ControlRail(
             GlyphLabel(
                 Glyph.Phosphor, "PHOSPHOR", color, font,
                 fontSize = 10.sp, iconSize = 11.dp,
-                modifier = Modifier.clickable { onCyclePhosphor() }.padding(4.dp),
+                modifier = Modifier.clickable { SoundRuntime.play(SoundCue.SWEEP_PHOSPHOR); onCyclePhosphor() }.padding(4.dp),
             )
         }
         Spacer(Modifier.height(8.dp))
@@ -284,7 +286,7 @@ private fun PresetChip(
     Row(
         Modifier
             .border(BorderStroke(1.dp, dim))
-            .clickable { onClick() }
+            .clickable { SoundRuntime.play(SoundCue.UI_CLUNK); onClick() }
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -308,7 +310,7 @@ private fun LocateControl(
         modifier
             .background(Phosphor.Crt.copy(alpha = 0.82f))
             .border(BorderStroke(1.dp, dim))
-            .clickable { onClick() }
+            .clickable { SoundRuntime.play(SoundCue.UI_CLUNK); onClick() }
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -393,7 +395,7 @@ private fun RailButton(
             .height(if (filled) 48.dp else 36.dp)
             .background(if (filled) color.copy(alpha = 0.14f) else Color.Transparent)
             .border(BorderStroke(if (filled) 2.dp else 1.dp, color))
-            .clickable { onClick() },
+            .clickable { SoundRuntime.play(SoundCue.UI_CLUNK); onClick() },
         contentAlignment = Alignment.Center
     ) {
         Text(

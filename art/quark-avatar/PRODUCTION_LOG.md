@@ -1563,76 +1563,885 @@ as the badge's "dead space" that turned out to be a bounding box counting invisi
 
 ---
 
+## Phase 33 — two panes, and the last blocker cleared
+
+The Director answered every open item from Phase 32 in one pass, which changed what this session was
+for: three of the five things listed as "blocked only on the Director" stopped being blockers, and
+the approved build could run straight through.
+
+**The answers, recorded so they are not re-asked.** QUARK's voice model is on the Fold 6 and working.
+A new keystore is fine — every sideload test is already an uninstall/reinstall, so a changed signing
+identity costs nothing. RADIO NISEKO is removed permanently, not deferred. An iOS device and a laptop
+with Bluetooth are available for device-to-device testing. Commits are handled personally, from local.
+
+### The reflow, and the question it turned out to be two of
+
+The obvious framing is "split the screen in half". The build did not survive contact with that
+framing, and the reason is worth keeping.
+
+There are **two** questions and they want different information. *Should this surface be two panes at
+all?* is about the screen and the crease across it, and it must be answered before either branch is
+composed. *Where exactly does the boundary go?* is about the container doing the laying out. QUARK's
+content starts at the window origin; FILES's starts inside the App Shell's padded content area. One
+window-coordinate number cannot answer both, and feeding the crease straight into the padded
+container puts the divider **beside** the fold — the exact defect the feature exists to prevent,
+arriving by the back door.
+
+So the decision lives in `:core/PaneReflow.kt` (pure, 14 tests) and the placement lives in `TwoPane`,
+which measures its own origin. `PaneSplit.onCrease` is the flag that separates "the divider goes at
+380dp" from "the divider goes in the middle" — and it is asserted in a test rather than trusted,
+because getting it backwards is silent and looks like nothing worse than a misaligned line.
+
+### The rule, and the corollary that is where the real test is
+
+**When there is a separating hinge, the split IS the hinge.** Not a fraction near it. A 50/50 split
+of the inner display lands within a few dp of the crease and photographs correctly, but the gutter is
+a physical gap and a computed divider is not it.
+
+The corollary took longer to see: **if the crease sits too close to one edge for both panes to be
+usable, the answer is SINGLE — not "split somewhere else".** Rescuing a two-pane layout by moving the
+divider off the crease would be precisely the thing this is here to stop. Single-pane surfaces
+already have `avoidHinge` for that case, and it is better than a bad split.
+
+### What each surface lost, which is the interesting half
+
+Reflow is usually described as gaining space. In practice each surface mostly **stopped emitting a
+workaround**:
+
+* **QUARK** loses `PRESENCE_HEADROOM` — 300dp of spacer that existed only to push the conversation
+  clear of her face — and the scrim, which was a fix for an overlap that no longer happens. She also
+  loses `avoidHinge`, because the pane boundary is already on the crease and hinge avoidance would be
+  a second, contradicting opinion about the same fold.
+* **COMMS** loses the `◄ CHANNELS` back control, which in two panes returns to a list that is already
+  on screen. A control that appears to do nothing is the failure mode this project keeps writing
+  down; better to not draw it.
+* **FILES** loses nothing and gains only that the grid and the document stop taking turns.
+
+Nothing in any of the three was re-authored. Both FILES branches were lifted verbatim into
+`SectorPane` and `DocumentPane`; the compact path calls them in the order the single view used. The
+content passed on hardware, and a reflow should move tested content, not rewrite it.
+
+### One regression introduced by the feature, caught before it shipped
+
+COMMS held its open channel in `remember`. Folding the unit is a configuration change — and this
+build is the reason folding mid-task is now something the Operator does — so the open channel would
+have been lost on exactly the gesture the feature is for. `rememberSaveable` now. The pattern is the
+one Phase 32 recorded about the QUARK kill switch: process-lifetime state that behaves as if
+persisted right up until the moment it does not.
+
+### The build lock, and a correction to a standing note
+
+`FileSystemException … classes.jar` came back. Phase 31 recorded that `gradlew --stop` kills the
+Gradle daemon but not the separate `KotlinCompileDaemon`, and that the latter is the holder. **This
+time there was no Kotlin daemon at all** — `in-process` is set — and a single `java.exe` was the
+Gradle daemon itself. Verified rather than reasoned about: stop the daemon, then try to delete the
+jar; it deleted. The old note is still true, it is just not the whole story. `--stop` plus deleting
+the stale jar clears both causes.
+
+---
+
+## Phase 34 — FIELD NET: the first real link between two units
+
+The last item on the Director's original COMMS list, and the most on-theme thing left in the OS: a
+field net between units that is an actual radio link rather than a rendering of one.
+
+### The transport was a fork, and it was raised before building
+
+**BLE GATT, confirmed after checking that nothing better is universal.** The Director's condition was
+"unless there is a better option that applies to iOS, Android, Windows and the mainstream OSes", and
+the honest answer is that there is not, because every faster transport is single-vendor: Wi-Fi Aware
+and Nearby Connections are Android-only, AWDL and Multipeer are Apple-only, Wi-Fi Direct excludes iOS
+outright, and UWB has no cross-platform app API at all.
+
+The one genuine rival is **a local-only hotspot carrying TCP with mDNS discovery** — universal,
+orders of magnitude faster, and the right answer if this were ever about moving files. It loses here
+on identity, not on capability: it requires the Operator to leave their network and join an SSID by
+hand, which is infrastructure, and COMMS carries short transmissions and a presence pulse. Recorded
+in `FieldLink.kt` so the comparison is not re-run from scratch. **If FILES ever wants unit-to-unit
+file transfer, that is the transport to reach for — not this one.**
+
+### The testing constraint turned out to design the wire format
+
+There is no QuantumOS build for iOS. So "test device-to-device against the iPhone" can only ever mean
+**a generic BLE utility on the far end** (nRF Connect, LightBlue — free, both platforms). That is
+only possible if a human can read and hand-type the payloads.
+
+So the frame is printable UTF-8 text rather than a packed struct:
+
+    QOS1:<msgId>:<index>/<total>|<callsign>|<text>
+
+A whole one-chunk transmission is `QOS1:7:1/1|RECON-2|North ridge clear.` — legible in any BLE
+inspector and typeable back into one. It costs a few bytes of header per chunk, and it buys a format
+that can be debugged on the hardware that actually exists. The service UUID spells QUANTUMOS in ASCII
+hex for the same unglamorous reason: it has to be recognised in a scan list and hand-typed into a
+filter on a phone.
+
+**This is the general shape worth keeping: the hardware available for testing is a design input, not
+a detail to sort out afterwards.**
+
+### Both GATT roles at once, and that is not redundancy
+
+Two QuantumOS units are symmetric — each must be findable and each must find. But a generic BLE tool
+is always a *central*, never a peripheral. So the unit is both: it advertises and hosts the service
+(a peer writes into the inbound characteristic, subscribes to the outbound one), and it also scans,
+connects and writes into other units' inbound characteristics. Outgoing traffic goes out both ways
+because those are two different sets of peers, not two routes to one.
+
+### Two real bugs the protocol tests caught, neither of which would have thrown
+
+**1. `isLetterOrDigit()` is Unicode-aware.** A CJK callsign passed normalisation completely untouched
+and then failed validation — the normaliser and the validator were asking different questions in two
+hand-written character tests. They share one predicate now, which is the actual fix; keeping them
+separate is how they drifted. Callsigns are ASCII-only on purpose: the message BODY carries CJK (this
+OS ships regions for Hong Kong, Macao, Japan and mainland China, so that is ordinary), and the
+identifier has to survive a fixed-width phosphor log and a hand-typed BLE filter.
+
+**2. A retried final chunk opened a phantom.** BLE write retries are ordinary, and the retry of a
+LAST chunk arrives after its message is complete and its buffer is gone — so it read as chunk 1 of a
+brand new message and opened a partial that could never finish. A "1/3 RECEIVING" sitting in the
+panel until it timed out. Fixed with a short-lived completed-id set, and the test was rewritten to
+assert the property that actually matters: **exactly one Received, and nothing left in flight** — not
+"the last event was Received", which is what it had been asserting and is a weaker claim.
+
+Both are the Phase 32 pattern again: the dangerous failures do not throw.
+
+### One pre-existing bug found on the way in
+
+`ChannelsScreen` never called `selectChannel`. `sendMessage()` reads `state.selectedChannel`, which
+nothing was setting, so **every transmission the Operator sent landed on COMMAND** regardless of which
+channel was open. Invisible while all channels carried seeded fiction and all sends succeeded; it
+would have become the first FIELD NET defect. Found by asking what `selectedChannel` was actually set
+by, rather than assuming the wiring existed.
+
+### Honesty, in the one place it now costs something
+
+FIELD NET is the only channel in the OS whose contents are real, so it is the only one where "sent"
+is a claim about the physical world and can therefore be false:
+
+* A failed transmit **is not appended to the log.** Appending it would render identically to a
+  delivered one — a confidently-wrong readout, applied to something the Operator might act on.
+* `[ SIGNAL CHECK ]`, which fires canned traffic for the pulse dot, is **not offered** on this
+  channel. It would put a line nobody sent into the one log that is not fiction.
+* `FieldNetStatus` has **no value meaning "off, reasons unknown"**. NO_RADIO, RADIO_OFF and
+  NO_CLEARANCE are three different states with three different remedies, and from outside all three
+  are "nothing happened". LISTEN_ONLY is a fourth: plenty of chipsets and every emulator cannot
+  advertise, and that is a state to report, not a failure — it tells the Operator to link from the
+  far end.
+* Peer signal is **four discrete bars, not a percentage**, on the same reasoning that took RADIO's
+  reception meter to steps: RSSI swings 10 dB from a hand moving.
+
+### The net is not a background service, deliberately
+
+It lives only while the FIELD NET channel is open, and opening it is an explicit act. Advertising
+continuously would broadcast the Operator's presence for as long as the launcher is running — and
+the launcher is the HOME app, so that is always. That is the opposite of what this tool should do,
+and it would spend the battery this OS treats as vitality.
+
+---
+
+## Phase 35 — four backlog items, and a table that lied thirteen times
+
+A clearing session before the sideload: the settings home, the APPS-grid coverage, the COMMS fiction
+cut, and the Japan alert feed. All four approved in one pass. The interesting parts were not the
+features.
+
+### COMMS: cut, not labelled
+
+Offered the Director a choice between labelling the seeded channels honestly and cutting them; they
+cut them. It is the stronger answer. COMMAND, CIPHER-DEC, BEACON-NET and TELEM-FEED carried canned
+callsign traffic and a `[ SIGNAL CHECK ]` control that fabricated more on demand, and once FIELD NET
+started carrying real transmissions the five sat in one list, indistinguishable. **A log that is
+sometimes fiction is a log you cannot trust at a glance, and a field tool is judged at a glance.**
+
+Grepping for readers before deleting found more than expected: `SatelliteLink` / `satellites`
+(QSAT-ALPHA/BETA/GAMMA) and `activeBeacons` / `triggerDistressBeacon` / `clearBeacons` were seeded,
+declared and **read by nothing**. Round 8 replaced the satellites with real overhead passes and left
+the invented ones sitting in state. Dead fiction is still fiction.
+
+**The cut redesigned the two-pane split, and improved it.** `channels | content` had nothing left for
+the first pane, and a channel list holding one channel is a control that never has a decision to
+make. What FIELD NET actually has is a roster — net status, this unit's callsign, every peer in range
+— so the split is now **who is out there | what was said**. Better than what it replaced, and the
+Director's cut is what produced it.
+
+### The settings home: one source of truth, not one place to tap
+
+CONFIG's own copy has read "THE ONLY SETTINGS SURFACE IN THE FIELD UNIT" since it was built, and it
+had quietly stopped being true — the kill switch and the voice pair behind a caret in QUARK's panel,
+the callsign in COMMS, one of them not persisted at all.
+
+**What was NOT done is the part worth recording: QUARK's panel was not removed.** It is the surface
+an Operator is on when they are already talking to her, and making them navigate to CONFIG to mute
+her would be worse. Both surfaces now read and write the same `SettingsStore` keys, so they cannot
+disagree. Consolidation means one source of truth, not one place to tap — and the header copy was
+rewritten to say exactly that, because the old line was the claim that had gone stale.
+
+The kill switch is persisted now. It was process-only, and because the launcher is the HOME app the
+process never dies, so it behaved as if persisted right up until it did not. Same trap as MANAGE
+WEIGHTS. The FIELD NET callsign moved out of its own `comms_fieldnet` pref file, which it had lived
+in for about an hour — a setting the settings home cannot see is not consolidated, just hidden
+somewhere new.
+
+### APPS-grid: the reachability test found the gap, not a reading of the list
+
+Doubled the package rules, aimed at what this unit actually carries — including WeChat, LINE, QQ,
+KakaoTalk, Alipay and Octopus, which are ordinary apps in the regions this OS ships for and every one
+of which fell through to a phosphor-filtered real icon.
+
+Two findings:
+
+* **Order is load-bearing.** TikTok's package id is `com.zhiliaoapp.musically`, which CONTAINS
+  "music", so it took the music note. Fixed with a rule placed deliberately above the Music one, and
+  asserted — because nothing about the wrong result looks wrong.
+* **A "does every drawn glyph have a route to it" test found a real hole.** Samsung's voice recorder
+  is `com.sec.android.app.voicenote`, and the Recorder rule listed "recorder", "soundrecorder" and
+  "voicerecorder" — none of which match it. The mark had been drawn and was unreachable.
+
+**A correction to the backlog line:** it read "`AppIconPackRef` has 56 subjects; the pack uses 25",
+which implied 31 unmapped rules. It is 31 **undrawn glyphs** — an art job, not a rules job. The rules
+half is now done; the art half is untouched and separate.
+
+### Japan: the table was wrong thirteen times and none of it was visible
+
+JMA keys warnings by prefecture-level area code, so the work is not a URL swap — it is a
+position-to-prefecture resolver. The codes derive cleanly (JIS prefecture number × 10000, with
+Hokkaido's districts and Kagoshima/Amami as the two real exceptions). **The geography did not.**
+
+Fifty coarse bounding boxes written from memory had **thirteen errors**, every one the same shape: a
+box drawn generously into a neighbour that happens to be tested later, so the neighbour's capital
+silently took the wrong prefecture's warnings. Kyoto read as Shiga. Nagoya as Gifu. Hiroshima as
+Shimane. Chiba as Ibaraki. **None of that is visible by reading the table**, and all of it would have
+rendered as authoritatively as the truth.
+
+Found by pinning all 46 prefectural capitals and resolving them in a batch. **The batch is the
+lesson.** The first four were fixed one per test run — four full cycles to learn four things — before
+switching to resolving every city at once and fixing nine in a single pass. When a table has more
+than one error in it by construction, fixing one per run is the slowest possible way to find out.
+
+Three honesty decisions came with it:
+
+* Japan is **BEST_EFFORT, never OFFICIAL**, so `alertsAreAuthoritative` stays false. The endpoint is
+  real and undocumented; a feed that can vanish without notice has not earned the right to have its
+  silence read as "no warnings in force".
+* An unmapped position inside Japan reports **NONE**, not a default prefecture. Warnings for the
+  wrong end of the country look exactly as authoritative as the right ones.
+* An unrecognised warning code renders as `WARNING CODE nn` — not dropped, not guessed. A dropped
+  code is a warning in force that the Operator never sees.
+
+### The region override, and why it is a feature rather than a debug flag
+
+The Japanese feed **cannot be tested from Hong Kong**: the region comes from the GPS fix, so this
+would have shipped verifiable only by travelling. CONFIG now carries `ALERT REGION: AUTO / HONG KONG
+/ JAPAN / MACAO / CHINA`, and a forced region is marked FORCED in the source note and carries a
+`--warn` line on the settings row. An override left switched on must never read as a detected region
+— a typhoon signal for the wrong city is the exact failure the whole subsystem exists to prevent.
+
+---
+
+## Phase 36 — Fold 6 round 7: two reports, five defects, one of them my advice
+
+The Director sideloaded three rounds at once and cleared everything except FIELD NET and the Japan
+alert feed. Both reports were short — "could not scan anything", "nothing shows up" — and both turned
+out to be several separate faults wearing the same sentence. **That is the finding worth carrying:
+when a report is one sentence and the subsystem has six ways to produce it, the panel is the bug too.**
+
+### The one that was not code: my tooling recommendation was wrong
+
+I told the Director to use nRF Connect for Desktop on the laptop. **nRF Connect for Desktop does not
+scan with a laptop's built-in Bluetooth adapter** — its Bluetooth Low Energy app drives an external
+nRF52 dongle or development kit over USB. Without one it enumerates nothing, which is exactly what
+happened. The laptop half of that test could never have worked, and the hours spent on it are on me.
+
+For Windows with the built-in radio the working options are Microsoft's **Bluetooth LE Explorer**
+(free, Microsoft Store) or a short Python **`bleak`** script. On the iPhone nRF Connect and LightBlue
+both use the phone's own radio and are fine — **the iPhone was always the better peer and should be
+the primary test device.**
+
+Also worth stating plainly: pointing nRF on the Fold 6 at itself could not work either. QuantumOS
+filters its scan to our service UUID, nRF was advertising something else, and it is the same radio in
+the same device regardless.
+
+### Three real bugs in the radio, none of which would have thrown
+
+Reviewing the code against the report rather than guessing at it found three, and every one is the
+same species this project keeps meeting: **silent, and indistinguishable from being out of range.**
+
+**1. A GATT server must answer reads itself.** `onCharacteristicReadRequest` was never overridden.
+Setting `characteristic.value` does nothing on the server side — that field is the CLIENT's cache —
+so the stack simply never replied and the peer's read timed out. The callsign characteristic exists
+precisely so a generic BLE tool can label a link before traffic flows, and **it could never once have
+been read.** It was step 3 of this project's own written test procedure and it was dead on arrival.
+
+**2. No GATT operation queue, so every chunk after the first was dropped.** BLE permits exactly one
+outstanding operation per connection. `chunks.forEach { write(it) }` issues every chunk while the
+previous is still in flight; the stack refuses them and returns a status nothing was reading. A
+single-chunk message would have appeared to work perfectly. Anything longer would have arrived as its
+own first twenty bytes and nothing else — **and the CJK test, the one flagged as most likely to break
+on hardware, is exactly a multi-chunk message.** Operations are queued and drained one at a time now,
+each released by its own completion callback.
+
+**3. Advertising started before the service was registered.** `addService` is asynchronous;
+`onServiceAdded` was not implemented. A peer connecting quickly could discover a device with an empty
+service list. Advertising waits for registration now, and the status no longer claims ON_NET before
+the advertiser has accepted — a status that is briefly wrong is a status the Operator cannot trust.
+
+### And the panel could not tell any of that apart, so it can now
+
+Two controls were added, and the split between them is the point:
+
+* **RADIO REPORT** — what this radio can do and what is attached: radio on, cleared, can advertise,
+  service up, how many listening, how many linked, negotiated MTU, queue depth.
+* **SELF TEST** — pushes a real chunked transmission through the real chunker and reassembler with
+  no radio involved, deliberately at the smallest MTU so the multi-chunk path is what gets exercised.
+  If its line lands in the log, everything except the BLE stack and the far end is proven and the
+  fault is outside us.
+
+"I opened the net and nothing happened" is not answerable. "CAN ADVERTISE · SERVICE UP · 0 LISTENING"
+is.
+
+### Japan: the override could not do the one job it was built for
+
+`refreshWx()` took the position fix and **returned early when there was none, before the override was
+ever read.** So forcing ALERT REGION to JAPAN changed nothing at all — the fetch never ran. The
+Director saw the setting read back correctly in CONFIG and no result in WX, and both were true.
+
+The override now reads first and falls back to the region's reference position when there is no fix,
+while still preferring a real fix when there is one — so forcing JAPAN *while standing in Japan* reads
+the Operator's actual prefecture rather than Tokyo. **Forcing a region is saying "pretend I am there",
+and that is meaningless without somewhere to be.**
+
+### And the WX panel collapsed three states into one — the exact thing WxState exists to prevent
+
+This is the more embarrassing half. `WxState` was built around one distinction: "no warnings in
+force" must never render like "we cannot see whether there are warnings". Making Japan's BEST_EFFORT
+feed fetchable created a **third** case the vocabulary could not express — fetched, read, and
+genuinely empty — and the rendering was still keyed on OFFICIAL, so it fell through to a branch that
+printed the source note. A label. With no verdict about warnings anywhere in it.
+
+So fetched-and-empty, never-fetched, and fetched-but-unreadable all looked identical: **the collapse
+the type was designed to prevent, reintroduced by widening the fetch without widening the vocabulary.**
+
+Four outcomes, four lines now, and the distinction that matters is between what a source SAID and
+what is TRUE:
+
+* `NO WARNINGS IN FORCE` — asked, answered, and entitled to be believed. Hong Kong only.
+* `NO WARNINGS REPORTED / BEST EFFORT — MAY BE INCOMPLETE` — asked and answered by a feed without
+  standing.
+* `ALERT FEED UNREACHABLE — WARNING STATE UNKNOWN` — a source exists and we could not read it.
+* The source note — no source for this region, which is a fact rather than a failure.
+
+A forced region now also announces itself in `--warn` above all of it.
+
+### The lesson, stated once
+
+Both of this round's defects came from **widening a mechanism without widening the language that
+describes it.** BEST_EFFORT became fetchable but stayed unrenderable. The override became settable but
+stayed ungated-for. In both cases the code change was small and correct in isolation, and the thing
+that broke was the vocabulary around it.
+
+---
+
+## Phase 37 — pre-retest work, and the transport question reframed
+
+A build-out session between hardware passes: the OPTICS shutter QOL, peer channels and channel
+deletion in COMMS, a laptop peer script, and STATUS/LOG depth. Plus the Director's question, which
+turned out to be the most consequential thing in the round.
+
+### The question that reframes FIELD NET
+
+*"I want to communicate with other devices in the real world without the others installing nRF or
+similar apps."*
+
+That is not a request for a better BLE implementation. It is a different requirement, and measured
+against it **BLE GATT fails** — not because it is slow or fragile, but because a raw GATT service is
+not something a stranger's phone can talk to without installing a scanner. The design brief said
+"universal across operating systems"; the real brief is **"universal across people"**, and those are
+different problems with different answers.
+
+**What actually reaches an arbitrary device with nothing installed** — checked properly rather than
+assumed:
+
+* **A browser.** Every phone and laptop has one. A page served by the unit needs nothing on the far
+  end but a URL.
+* **A camera.** iOS and Android both read QR codes natively from the stock camera app, no install.
+  They also both understand the `WIFI:` QR schema for joining a network.
+* **NFC tag reads.** iPhone XS and later read NDEF tags in the background with no app; Android too.
+
+**What does not:**
+
+* **Web Bluetooth** — the obvious clever answer, and it is Chromium-only. **iOS Safari does not
+  implement it at all**, and on iOS every browser is Safari underneath. It fails the requirement
+  outright.
+* **A raw BLE service** — needs a scanner app. This is where we are.
+* **Ultrasonic, audio modems, custom radio** — all need software on the far end.
+
+### The conclusion: three transports for three jobs, not one transport that should have been better
+
+This is the useful reframing. FIELD NET is not underbuilt; it is answering a narrower question than
+the Director is now asking, and the answer is to add rather than replace.
+
+**BLE GATT — unit to unit.** What it is good at: no network, no pairing, opens in seconds, low power,
+both ends symmetric. What it requires: software on the far end. So it is the **QuantumOS-to-QuantumOS**
+link, and it is correct for that. Keep it.
+
+**QR burst — unit to anyone, one way, no infrastructure at all.** The unit displays a transmission as
+a QR code; the other person points their camera at it. No network, no pairing, no install, works in a
+basement. And it composes with what already exists: `FieldLink`'s frames are **already printable
+text**, chunked to a byte budget, with reassembly and duplicate handling written and tested. A QR
+burst is the same frames on a screen instead of over a radio, which means the protocol work is done.
+This is also the most on-theme thing in the whole proposal — holding a unit up to be read is exactly
+what a field tool does.
+
+**Local web terminal — unit to anyone, bidirectional, high bandwidth.** The unit raises a local-only
+hotspot (`startLocalOnlyHotspot`, no internet, generated credentials) and serves a phosphor-styled
+page over it. A QR carries the `WIFI:` join string, a second carries the URL. The far end joins and
+opens a browser. This is the option previously written up in `FieldLink.kt` as "the transport to reach
+for if file transfer is ever wanted" — **the Director's question promotes it from a speed
+optimisation to the answer for talking to people**, which is a much better reason to build it.
+
+### What the two new ones would cost, honestly
+
+* **QR burst** is small. The frames exist; it needs a QR encoder and a display surface. No new
+  permissions, no network, no server. The reverse direction needs them to *generate* a QR, which they
+  cannot do without software — so it is **one-way by nature**, and that should be stated in the UI
+  rather than discovered.
+* **The web terminal** is the largest single build proposed since FIELD NET: an embedded HTTP server,
+  a WebSocket or long-poll for live traffic, a served page that has to look like QuantumOS without
+  being able to use any of its Compose vocabulary, hotspot lifecycle, and a security question that
+  does not exist for BLE — anyone who joins the hotspot can reach the page, so it needs at minimum a
+  displayed pairing code. **That security point is the part most likely to be underestimated.**
+
+Raised as a fork rather than started, per this track's standing rule. The recommendation is QR burst
+first: it is small, it is the most on-theme, it reuses tested protocol work, and it answers the
+"someone with nothing installed" case immediately, which is what was actually asked.
+
+### The rest of the round
+
+**OPTICS.** The Shell draws the shutter above its content, so the release collar floated over every
+full-screen panel the module opened. Hidden while the calibration panel is up — the reported case —
+and also during the chemical develop sequence, which is the same defect and worse: a shutter over a
+develop run does not merely obstruct it, it invites a capture in the middle of one. Flagged that
+second instance rather than folding it in silently, and the Director took it.
+
+**COMMS peer channels.** A transmission now lands in two places on purpose: FIELD-NET, the net-wide
+log in order, and a per-callsign channel. Neither substitutes for the other — the log loses
+who-said-what-to-whom, the per-peer view loses the ordering across the net. **Channels are created by
+TRAFFIC, never by presence:** a unit seen in the roster but silent is a contact, not a conversation,
+and opening a room for every device that drifts past would fill the list with empty ones.
+
+The shape creates an honesty problem and the UI states it rather than letting the Operator infer
+otherwise: **a per-callsign channel is not a private line.** BLE GATT here notifies every subscriber
+and writes to every linked unit, and the frame carries no addressing at all, so a reply typed in
+RECON-2's channel reaches everyone. Every peer channel says so in `--warn`. Real addressing is a
+protocol change, not a UI change.
+
+**Channel deletion** (Director's request) refuses to touch FIELD-NET — it is the only channel that
+can always send, and deleting it would leave a COMMS module that cannot transmit with no way back
+short of clearing app data. Guarded in the ViewModel, not only in the UI, because a guard that lives
+only inside the thing being guarded is not a guard. The confirmation names the transmission count
+rather than asking "are you sure", which tells the Operator nothing they did not already know.
+
+**`tools/fieldnet_peer.py`.** A `bleak`-based central that uses the laptop's own Bluetooth — the
+thing nRF Connect for Desktop does not do. Its chunker was verified against the Kotlin spec rather
+than assumed compatible: the pinned single frame matches byte-for-byte, CJK chunks respect the
+20-byte floor with no split codepoints, and a shuffled, duplicated round trip reassembles.
+
+**STATUS and LOG.** STATUS gains STORAGE (which the M2 brief asked for and it never had) and QUARK's
+brain and voice state. LOG gained the thing it was throwing away: **the engine stamps every line with
+a timestamp and the screen was stripping it off with `substringAfter("] ")` and discarding it.** The
+subsystem tag was being discarded too, and both have been in every log line since M2. `LogRegister`
+in `:core` parses what is already emitted rather than changing forty `logEvent` call sites, and it
+**invents no severity** — the tempting move is to treat "FAIL" as an error level, which is a
+confident-looking readout built on keyword matching, and this project has been bitten twice now by a
+display stating more than its data supports.
+
+---
+
+## Phase 38 — Fold 6 round 8: a generous report, and the test that got lucky
+
+Two of the four results came back as cleared or nearly cleared. Both were defects.
+
+### "Nothing happened when I tapped close" — and the generous reading was wrong
+
+The Director offered a way out: *"If it is the 'no close control' you meant, test cleared."* It was
+not. Checking rather than accepting it found a real bug, and a simple one.
+
+`ChannelsScreen` is called inside `CommsScreen`'s `Column(fillMaxSize())`, so everything it emits is
+a **column child**. The confirmation dialog is `fillMaxSize()` and sat as a SIBLING of the pane
+content, which already takes the whole height — so the dialog composed, measured to zero, and drew
+nothing. Tapping CLOSE set the state and the screen did not move.
+
+Worth naming as a shape: **a modal that is not inside an overlay container is not a modal, it is
+another row.** It is now wrapped in a Box.
+
+The lesson is the other half though. A tester saying "maybe that's what you meant" is offering to
+absorb a defect on the implementer's behalf, and taking that offer is how a bug ships. **The report
+was ambiguous; the code was not.**
+
+### Tokyo resolved to CHIBA, and the test passed by 700 metres
+
+The Director stood in Tokyo and the WX band named JAPAN but no prefecture. Cause: ordering, again —
+Chiba's box reached west to 139.7 and was tested before Tokyo's, so **Tokyo Station, Shinjuku,
+Shibuya, Ginza, Asakusa and Haneda all resolved to CHIBA.** Effectively the entire city.
+
+**How it survived the sweep that caught thirteen others is the finding.** The capitals test used one
+coordinate per prefecture, and for Tokyo it used 35.6895/139.6917 — which sits **0.008 degrees, about
+700 metres, west of Chiba's boundary**. The single point chosen to represent the largest city in the
+country was the one point in it that happened to pass.
+
+That is not bad luck, it is a weak test design meeting a coarse table: **a capital sits near the
+middle of its prefecture by construction**, which makes a capitals-only sweep the least searching
+test of a bounding box that could be written. It probes the interior and never the edges.
+
+So the fix is density, not numbers. `JmaAreasTest` now pins ten points across Tokyo (Hachioji to
+Kasai, Adachi to Haneda), the six neighbours Tokyo must not swallow, and seven second cities chosen
+because they sit near a border — Kitakyushu among them, which was being taken by Yamaguchi **across
+the Kanmon Strait**, and which no capitals list would ever have caught. Sixty-six points, and two
+more real errors fell out of the denser set immediately (Kawaguchi, Kitakyushu).
+
+Kanto is reordered so **Tokyo is tested first**: it is small, dense, and surrounded on three sides, so
+it is the box whose bounds must be tight rather than the one that has to fight its way out from under
+its neighbours.
+
+### The Director's questions, answered
+
+**"Does QR burst answer real addressing?"** — **No, and it is worth being precise about why.** QR
+burst SIDESTEPS the problem: you point a screen at one person, so the addressing is physical rather
+than in the protocol. The BLE field net is unchanged by it — a per-callsign channel there is still a
+view of a broadcast, and every linked unit still hears every transmission. Real addressing means a
+recipient field in the frame and a protocol version bump. The two are independent, and QR burst is
+the smaller, more useful one to build first.
+
+**50/50 pane split: CONFIRMED** by the Director, exactly on the crease. No longer a flagged default.
+
+**The undrawn glyphs** are deferred to a future art session by the Director's call; the applied ones
+read correctly on hardware.
+
+---
+
+## Phase 39 — QR burst, and a power-on that stops flashing
+
+Two builds, and both turned on the same kind of question: what is this actually for, and what does
+that forbid.
+
+### The cold-boot flash
+
+The Director asked for the green flash to be "more gentle, gradual, just like how the QUARK
+materialising VFX is". That reference is exactly right and it settles the design question that would
+otherwise come up: **does an eased power-on violate "stepped, not interpolated"?**
+
+It does not, and `QuarkMaterialise` already carries the precedent in its own comment — *"stepped
+motion is the house rule for STATE changes; a single scan-in is a move."* A CRT raster reaching
+brightness is the same category. It is not the OS changing state, it is hardware waking up, and
+hardware does not click into place.
+
+What was there: alpha `1.0, 0.7, 0.4, 0.15, 0` at 45ms apiece. **Full-strength phosphor across the
+whole display, arriving and leaving in five visible jumps over 225ms.** Now a smoothstepped
+asymmetric curve — fast strike, long decay, peaking at 0.55 — in `:core/CrtPowerOn.kt` with tests.
+
+Two details worth keeping:
+
+* **It is timed to the boot pace, not to a constant.** `CRT_POWER_ON` lasts exactly one step: 600ms
+  on the shipping DELIBERATE pace, 100ms on the dev SNAPPY one. A fixed duration would either finish
+  early and sit dark or be cut off mid-wash when the lifecycle advanced.
+* **The curve reaches zero on its own.** The old one ENDED BY ASSIGNING zero when the state changed,
+  so a slow step could chop the wash off mid-brightness — a hard edge exactly where gentleness was
+  asked for. There is nothing left to cut now.
+
+The test asserts smoothness rather than describing it: **no per-frame jump across a 600ms beat at
+60fps may be as large as the old sequence's smallest step.**
+
+### QR burst — and the palette exception it forces
+
+`FieldLink`'s frames are printable UTF-8 with tested chunking and reassembly, so a burst is the same
+frames on a screen instead of over a radio. **One wire format**: a frame read off a screen can be
+typed straight into a BLE tool, and the radio and the burst share one set of protocol tests rather
+than drifting apart.
+
+**The hard call is polarity, and the house style loses it.** Inverted QR codes — light modules on a
+dark ground — are legal in the specification and read fine in dedicated scanner apps. They are NOT
+read reliably by the stock iOS camera, which is precisely and only the audience this feature exists
+for. A phosphor-green burst would be beautiful, on-style, and would fail the single requirement it
+was built to meet. So the CODE is standard black-on-white and the SURFACE around it is house: CRT
+ground, phosphor chrome, terse status copy. **A lit panel the unit projects is a better fiction than
+a broken feature.**
+
+### The second dependency in many rounds, and why not to hand-roll it
+
+`com.google.zxing:core`. A QR encoder is Reed-Solomon, mask-pattern selection and version fitting —
+about eight hundred lines of well-specified maths **where a subtle mistake produces a code that looks
+perfect and does not scan.** That is the worst possible failure mode for this feature, and it is
+unreviewable by eye. ZXing core is pure Java, which is why it can live in `:core` at all without
+costing that module its Android-free, emulator-free testability.
+
+### The tests decode rather than inspect, and that is the point
+
+Every QR test runs the module grid back through ZXing's **reader** and asserts the payload survives.
+An encoder bug yields a tidy square with finder patterns in the corners that simply does not scan;
+there is no way to eyeball that, and "the QR looked fine" is exactly the report that would come back
+from hardware.
+
+It also caught the thing most likely to be wrong: **ZXing defaults to ISO-8859-1**, so a CJK
+transmission encoded with the defaults produces a perfectly scannable code containing rubbish. Same
+defect class as the chunker's codepoint handling, one layer up, and only a decode test finds it.
+
+Sizing is asserted too rather than left as a comment: codes stay at or below 101 modules across.
+A version-40 code is ~177 modules and on a phone screen at arm's length those fall below what a
+camera can resolve — **speed of scanning beats fewer codes.**
+
+### What QR burst is not
+
+**One way.** The far end reads with a camera they already have; they cannot generate a code back
+without software, which is the whole thing being avoided. On screen, not left to be discovered.
+
+**Not addressing.** It addresses PHYSICALLY — you point a screen at one person — which sidesteps the
+problem rather than solving it. The BLE net still broadcasts to every linked unit and a per-callsign
+channel there is still a view of a broadcast. Real addressing is a recipient field and a version bump.
+
+---
+
+## Phase 40 — the sound pass, and an enabler that shipped without its wiring
+
+The audit came first again, and again it changed the plan.
+
+### What the count found
+
+Cue call sites, per module, before touching anything:
+
+> `:app` **9** · `:quark-avatar` **2** · `:app-shell` **0** · COMMS, FILES, AUDIO, CAM, MAPS, RADIO,
+> SIGNAL, CONFIG, NAV — **zero, all of them.**
+
+`SoundEngine` was moved from `:app` to `:app-shell` in **Phase 19** for exactly this reason, and its
+own class comment ends *"Every docked module gains sound, not just the avatar."* It was true and
+nothing acted on it. **The move made sound possible everywhere, and that got quietly mistaken for
+making it happen.** Twenty-one phases later the sixteen-cue bank was still being played by one module
+and a half.
+
+Worth naming as a pattern: an enabler landing is not the feature landing, and a comment describing
+what a change *makes possible* reads, a year later, exactly like a comment describing what it did.
+
+**Two engines were also running.** `:app` owned one and `QuarkProjection` constructed its own — two
+AudioTracks, two independent ideas of stealth. One now.
+
+### The fix is a seam, not a sprinkle
+
+The obvious approach is to add `playCue` calls across nine modules. That is how it was silent in the
+first place: sound-per-call-site means sound only where somebody remembered.
+
+`SoundRuntime` in `:app-shell` holds the one engine, reads stealth from the live state so no call
+site can get it wrong, and gates on a persisted preference. Then **the cue went into the shared
+control vocabulary** — `QuantumButton` and `QuantumToggle` — and the whole OS gained its click at
+once. Same move as putting hinge awareness in `QuantumDialog`, and it paid the same way:
+
+> **11 controls in `:app` · 16 in COMMS · 14 in FILES · 9 in OPTICS · 5 in SIGNAL · 4 in AUDIO ·
+> 4 in RADIO** — all sounding, with **zero call sites added in any of those modules.**
+
+The exceptions are now the thing that has to be declared rather than the rule: `cue` is a parameter,
+and passing null makes a control silent.
+
+### Where the palette earns its existence
+
+A single click would have been cheaper. The reason there are sixteen cues is that a cue can carry
+*which way it went*, and three places now use that:
+
+* **The toggle** plays the granted two-note going ON and a neutral clunk going OFF. An Operator
+  working by feel knows the state without looking.
+* **The cipher** plays granted or denied on the result. Every other use of that pair in this OS is an
+  analogy; a cipher either opened or it did not, and this is the literal case the palette specifies.
+* **A failed field-net transmit** buzzes. It is otherwise the quietest failure in the OS — the text
+  stays in the box and nothing else moves.
+
+And a category distinction that matters: **incoming traffic gets QUARK's scan chirp, not the select
+clunk.** One is the unit reporting, the other is the Operator acting. It is also the only sound in
+COMMS the Operator did not cause.
+
+### FILES, via twenty-two call sites and one function
+
+FILES speaks through QUARK — every feedback point calls `triggerQuarkFeedback(state, message)`, and
+the states are already HAPPY / WARN / SCAN, which **are** three of the cues. Wiring the mapping into
+that one function gave all twenty-two her voice.
+
+SCAN is deliberately left silent there. It means "working", it is set repeatedly through a deep
+decrypt's stepped log, and chirping each step would turn a status into a stutter.
+
+### The mute question, answered by not folding it into Stealth
+
+Stealth already mutes. It would have been easy to call that the volume control and stop — but Stealth
+also dims the display and changes QUARK's behaviour. **It is a posture, not a volume control**, and an
+Operator who wants a quiet unit in a quiet room should not have to enter a tactical mode to get one.
+
+So CONFIG gains `SOUND CUES: ENABLED / SILENT`, defaulting on, with a line under it saying it is
+separate from Stealth — because both mute, and a reasonable Operator would otherwise assume one of
+those controls is the other.
+
+### Director's calls, this round
+
+* **Density: every control.** Confirmed rather than assumed. A field tool that answers every press
+  reads mechanical; that is the point of the motion and sound languages both.
+* **The boot sweep stays cold-boot only.** Docking into a module is a navigation, not a power-up, and
+  reusing the most distinctive cue in the palette on something ordinary would spend it.
+
+---
+
+## Phase 41 — FIELD NET proven, and everything left on the list
+
+The Director sideloaded and **FIELD NET worked**: the laptop linked, read the callsign, and received a
+transmission. That was the last unproven subsystem in the OS. Then all four remaining items were
+approved at once, so this round closed them.
+
+### Two things in a good report that were not good news
+
+The report was generous in both places it could have been, and both times the generous reading was
+wrong. This is the second round running that has happened, and it is now a standing note.
+
+**"Not able to reply from laptop which I think is intended."** It was not intended — it was my tool.
+The peer script only transmitted if `--send` or `--cjk` was passed at launch, so running it plain
+looked like a receive-only device. It always *could* write back; there was simply no way to say
+anything once the link was up. It prompts now, with input on a thread executor so incoming traffic
+still prints while you are mid-sentence.
+
+**`RADIO REPORT` returned "service down / 0 listening / 0 linked" after a successful session.** The
+alarming part is not the content, it is that **the report never said whether the net was open**. So
+"stowed, therefore no service" and "open, and registration failed" read identically — and I could not
+tell from it either. That is precisely the failure the report was BUILT to fix, reproduced inside the
+fix: **a readout that cannot distinguish its own states.** It leads with `NET OPEN` / `NET LISTENING`
+/ `NET STOWED` now, and a stowed net says `SERVICE IDLE (NET STOWED)`.
+
+Chasing it found a real race. `open()` set its "REGISTERING SERVICE" status *after* calling
+`startServer`, and `onServiceAdded` arrives on a binder thread — so a fast registration could publish
+ON_NET and then be overwritten back to LISTEN_ONLY, leaving the strip permanently one step behind
+while the radio advertised perfectly well. Plausibly what the Director saw. The status update goes
+first now, so the only writer after registration is `beginAdvertising`.
+
+### QOS2: addressing, and being precise about what it is not
+
+The frame body went from `<callsign>|<text>` to `<from>|<to>|<text>`, with `*` for the whole net.
+
+**QOS1 is still accepted, read as broadcast** — and that is the correct interpretation rather than a
+courtesy: a protocol with no addressing sent everything to everyone. It also keeps every hand-typed
+frame in this repo's own documentation valid, and keeps an older unit on the net instead of being
+reported incompatible and ignored. The protocol TAG decides how the body splits, never its shape;
+reading a QOS1 message with QOS2 rules would turn the first bar-separated word of the text into a
+recipient, which is pinned by a test.
+
+**The warning had to get MORE careful, not less.** It used to read "NOT A PRIVATE LINK — EVERY LINKED
+UNIT HEARS THIS", which was right when a peer channel was a view of a broadcast. It would have been
+very easy, and wrong, to drop it once frames carried addresses. **Addressing is routing, not
+confidentiality**: BLE notifies every subscriber regardless, other units merely decline to display
+what is not theirs, and anyone with a generic BLE tool reads all of it. So the line now says
+`ADDRESSED, NOT PRIVATE — OTHERS ON THE NET CAN STILL READ IT. USE CIPHER.` and points at the thing
+that actually conceals, which has been built since Phase 32.
+
+### The field terminal, and the security problem BLE never had
+
+A hand-rolled HTTP server, no library. NanoHTTPD or Ktor would bring a general-purpose stack with
+routing trees, sessions and content negotiation — all of which this deliberately does not want. The
+whole surface is one page and two endpoints, and every dangerous line of it is in `:core` under
+seventeen tests.
+
+**A GATT service is reachable within a few metres by something deliberately scanning. An HTTP server
+is reachable by everything on the subnet.** That single sentence is the design:
+
+* A **pairing code** on every request, checked *before* the path is even considered — so an
+  unauthenticated prober cannot learn which endpoints exist from the difference between 403 and 404.
+* **Regenerated every start**, so a URL screenshotted yesterday is dead today.
+* **Length-constant comparison**, because a fast early-exit compare leaks the code one character at a
+  time to anyone who can time it.
+* **No filesystem at all.** Not filtered — absent. A server that maps a path onto storage is one
+  traversal bug away from serving the Operator's documents to the café.
+
+The two transports also composed better than either was designed for: **QR burst now hands out the
+terminal's URL.** The recipient points the camera they already have at the unit and lands in a
+two-way conversation with nothing installed. Neither piece was built for the other; they fit because
+both answer the same question.
+
+**The browser gets its own channel rather than a bridge.** The tempting shortcut is to relay browser
+traffic onto the BLE net — which would rebroadcast a stranger's words to every linked unit under this
+unit's callsign. Nobody would choose that if asked. If the Operator wants something relayed they can
+retype it, which is the moment they decided to.
+
+### Scope, stated rather than implied
+
+The terminal serves over the network the unit is **already on**; it does not raise a hotspot.
+`startLocalOnlyHotspot` has an awkward lifecycle, varies by OEM, and on many devices drops the unit's
+own connection. That is a real feature and a separate one, and bolting it on here would have risked
+the part that works for the part that might.
+
+### Checkpoint β is cut
+
+Signed release built and verified: `CN=QuantumOS Field Unit`, SHA-256 `b0b88952…`. **302 unit tests,
+0 failures.** `CHECKPOINT-BETA.md` is the verification pass — scope frozen, nothing new from here,
+only what the pass finds gets fixed.
+
+Sequencing note worth keeping: the Director asked for all four items including β, and β had to go
+**last**. Stamping a milestone and then adding three features to it is not a milestone.
+
+---
+
 ## ▶ RESUME HERE — next session
 
-**State: everything below is CONFIRMED ON THE FOLD 6.** The Director sideloaded and tested the full
-set this session and reported it all working and reading right — streaming (SomaFM through the portal
-chain, CCTV-1, NHK, ifeng), the directory and pinning, WX, the cipher workspace, satellite passes,
-FILES on real storage, QUARK's resources screen, CAM's ∞ tiles on both scales, and QUARK plus the
-dialogs half-folded on the hinge.
+**State: CHECKPOINT β IS CUT AND AWAITING THE VERIFICATION PASS.** Scope is frozen. 302 unit tests,
+0 failures. Signed release built and verified. Nothing committed — the Director commits personally.
 
-**182 unit tests, 0 failures.** `test` + `assembleDebug` green locally. Nothing committed — the
-Director commits personally.
+### 1. The β pass — this is the whole job
 
-### What the OS now is
+`CHECKPOINT-BETA.md` in the repo root. Work it top to bottom and write PASS / FAIL / N/A against each
+item, recording **what you saw** rather than what you expected.
 
-Every one of the eight instruments does something real. There is no module left whose content is
-invented. Full round-by-round detail is in `BUILD_LOG.md`; this file keeps the reasoning.
+**Install note:** the release build is signed with a different identity from the debug one, so
+Android will refuse to install it over the top. **Uninstall QuantumOS first.** That also clears every
+persisted setting, which is deliberate — it verifies first-run behaviour, which nothing else does.
 
-### 1. The obvious next build — two-pane reflow
+**Anything ambiguous is a FAIL.** Two rounds running, a generous reading in a report turned out to be
+hiding a real defect.
 
-Chosen by the Director several rounds ago and deferred to keep hinge awareness testable on its own.
-It is now the biggest remaining win from the hardware, and the groundwork is all in place:
-`FoldPosture` exists, the house control vocabulary is single-sourced, and the adaptive chrome has
-passed on device.
+The two genuinely new things to exercise:
+* **The field terminal** — COMMS → TERMINAL → `[ SERVE TERMINAL ]`, scan the QR from a phone on the
+  same Wi-Fi, talk both ways in the browser. Then stop it and confirm the page dies, and restart it
+  and confirm the pairing code changed.
+* **Addressing** — `python tools/fieldnet_peer.py --to <your callsign>` should arrive; a line
+  addressed to a third callsign should not appear.
 
-* **QUARK** is the flagship: avatar in one pane, conversation and rail in the other, instead of the
-  conversation overlaid on her with a 300dp headroom spacer. That spacer is a workaround for a
-  single-pane layout and should disappear on a wide screen.
-* **FILES** (explorer | file detail) and **COMMS** (channels | content) are the natural next two.
-* The Director's answer on the look question was **reflow, not uniform scale** — use the extra space,
-  accept that proportions differ from the cover screen.
+### 2. If the pass is clean
 
-### 2. Blocked only on the Director
+β is stamped: tag the commit and archive `CHECKPOINT-BETA.md` with the results filled in. That closes
+Tree 1.5's milestone list, which has been open since M0.
 
-* **QUARK's voice.** The provisioning flow, the honest `MODEL: NOT IMPORTED` reporting and the
-  fallback warning are all built and tested. It needs a sherpa Kokoro `.tar.bz2` on the device to
-  verify end to end. Until then she is mute by design, and says so.
-* **Release signing / Checkpoint β.** `app/release.keystore` and `keystore.properties` are gitignored
-  and **not on this machine** — the M7 container that generated them was reclaimed. A new keystore
-  means a different signing identity and a forced uninstall of every existing build. Worth resolving
-  before it becomes urgent.
-* **RADIO NISEKO** was removed for want of a real stream URL. The JCBA simul-radio player exposes one
-  separately from the timetable API if it is ever wanted back.
+### 3. If it is not
 
-### 3. Worth doing, in rough priority
+The failures are the only work that happens. Scope stays frozen until β is re-cut.
 
-* **COMMS device-to-device messaging** — the last item from the Director's original COMMS list and
-  the most on-theme thing left in the OS: a real field net between two units over Bluetooth or
-  Wi-Fi Direct. Largest build here, and it needs a second device to test at all.
-* **A settings home, and STATUS/LOG depth.** Chosen by the Director and never started. Phosphor,
-  region, boot pace, voice, weights and the kill switch live in three different places; the QUARK
-  resources screen showed what consolidating looks like.
-* **Japan alert feed.** WX ships `BEST_EFFORT` with nothing wired, and says so. JMA publishes usable
-  JSON but it is undocumented and area-code keyed — a real piece of work, not a URL swap.
-* **Persist the QUARK kill switch.** Still process-only. Because the launcher is the HOME app the
-  process effectively never dies, so it behaves as if persisted until it does not — the exact trap
-  that caused the MANAGE WEIGHTS bug. Worth making explicit rather than accidental.
-* **`AppIconPackRef` has 56 subjects; the pack uses 25.** Extend `PACKAGE_RULES` from real Fold 6
-  package ids if broader APPS-grid coverage is wanted.
+### 4. Deliberately NOT in β (accepted, not defects)
 
-### 4. Standing notes (unchanged, and all still true)
+Listed in full at the bottom of `CHECKPOINT-BETA.md` so they are not re-reported: the 31 undrawn
+glyphs, no alert feed for Macao or mainland China, Japan's feed being BEST_EFFORT, the terminal being
+plain HTTP on the local network, addressing routing rather than concealing, QR burst being one-way,
+and the terminal serving over the existing network rather than a hotspot.
 
-* **Local Gradle works** — `JAVA_HOME=C:\Program Files\AdoptOpenJDK\jdk-17.0.0.20-hotspot`, not
-  Android Studio's JBR.
-* **Kotlin compiles in-process** (`kotlin.compiler.execution.strategy=in-process`). This is the fix
-  for the recurring `FileSystemException … classes.jar`: `gradlew --stop` kills the Gradle daemon but
-  **not** the separate `KotlinCompileDaemon` that was holding the jars.
-* **XML comments cannot contain `--`.** It breaks the manifest merger with an error that names the
-  file but not the reason. Cost a build this session.
-* **Ship the APK after any significant change** for a Fold 6 pass, without waiting to be asked.
-* **Flag design forks, do not lock them silently.** This session that rule produced the RADIO
-  "no FM tuner exists" fork, the WX alert-coverage fork, and the SomaFM URL problem — all raised
-  before building rather than discovered after.
-* **Verify with a decisive test, not a plausible fix.** Four for four this session.
+### 5. After β — not before
+
+* **The hotspot path for the field terminal**, so it works with no shared network at all.
+* **The 31 undrawn glyphs** — an art session of its own.
+* **A peripheral-mode laptop peer**, to exercise QuantumOS's central role — the half neither the
+  iPhone nor `bleak` can test.
+* **`QuarkMaterialise`'s private `ease`/`span` duplicate `CrtPowerOn`'s** — held back twice now while
+  something was unproven; β is the moment that stops being a reason.
+
+### 6. Standing notes
+
+* **Local Gradle works** — `JAVA_HOME=C:\Program Files\AdoptOpenJDK\jdk-17.0.0.20-hotspot`.
+* **The `classes.jar` lock has two causes.** `gradlew --stop` **and delete the stale jar**.
+* **XML comments cannot contain `--`.**
+* **Ship the APK after any significant change**, without waiting to be asked.
+* **Audit before building.** Four times now the count has changed the plan.
+* **An enabler landing is not the feature landing.**
+* **Put the behaviour in the vocabulary, not the call sites.**
+* **Do not accept a generous reading of an ambiguous report.** Twice running: "maybe that's what you
+  meant" hid a modal that could not draw, and "I think that's intended" hid a tool with no reply path.
+* **A readout that cannot distinguish its own states is the bug**, even when it is the readout that
+  was built to fix exactly that. `RADIO REPORT` did it to itself.
+* **One sample per region is the weakest possible test of a boundary.**
+* **Test by DECODING, not by inspecting**, wherever the output is machine-read.
+* **The house style loses to the requirement when they conflict, and the loss gets written down.**
+* **A milestone goes last.** Stamping β and then adding features to it is not a milestone.
 * **Nothing is committed.** The Director commits personally.

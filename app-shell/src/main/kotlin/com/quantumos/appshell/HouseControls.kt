@@ -1,5 +1,7 @@
 package com.quantumos.appshell
 
+import com.quantumos.core.SoundCue
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -82,6 +84,18 @@ fun QuantumButton(
     enabled: Boolean = true,
     bracketed: Boolean = false,
     fontSize: androidx.compose.ui.unit.TextUnit = 11.sp,
+    /**
+     * The cue this press makes, or null for a silent control.
+     *
+     * SOUND LIVES IN THE VOCABULARY, NOT AT THE CALL SITES. Nine modules were silent because giving
+     * them sound meant remembering to add it in every one; putting the cue here means the OS gained
+     * its click everywhere at once, and the exceptions are the things that have to be declared
+     * rather than the rule. Same reasoning that put hinge awareness in `QuantumDialog`.
+     *
+     * A WARN-emphasis button denies rather than confirms: it is the control that refuses, blocks or
+     * destroys, and the house palette has a sound for exactly that. Callers can still override.
+     */
+    cue: String? = if (emphasis == ButtonEmphasis.WARN) SoundCue.BUZZ_DENIED else SoundCue.UI_CLUNK,
     onClick: () -> Unit,
 ) {
     val base = when (emphasis) {
@@ -97,7 +111,12 @@ fun QuantumButton(
     Box(
         modifier
             .border(BorderStroke(1.dp, tint), CutCornerShape(4.dp))
-            .clickable(enabled = enabled, indication = null, interactionSource = null) { onClick() }
+            .clickable(enabled = enabled, indication = null, interactionSource = null) {
+                // Before the action, not after: a cue that waits on a handler which navigates away
+                // or blocks would arrive late or not at all, and the click is feedback for the PRESS.
+                cue?.let { SoundRuntime.play(it) }
+                onClick()
+            }
             .padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -157,6 +176,17 @@ fun QuantumToggle(
     Row(
         modifier
             .clickable(enabled = enabled, indication = null, interactionSource = null) {
+                /*
+                 * A toggle says which way it went, which a single click cannot.
+                 *
+                 * Switching something ON is a grant and switching it OFF is not, so the two use the
+                 * palette's granted and denied pair rather than one neutral clunk. That is the whole
+                 * argument for having a sound palette instead of a sound: the cue carries the
+                 * DIRECTION, so an Operator working by feel knows the state without looking.
+                 */
+                SoundRuntime.play(
+                    if (!checked) SoundCue.CONFIRM_GRANTED else SoundCue.UI_CLUNK
+                )
                 onCheckedChange(!checked)
             }
             .padding(vertical = 6.dp),

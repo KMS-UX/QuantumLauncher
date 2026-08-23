@@ -21,9 +21,11 @@ import android.content.pm.PackageManager
 import android.location.LocationManager
 import androidx.core.content.ContextCompat
 import com.quantumos.core.WxState
+import com.quantumos.core.WxRegions
 import com.quantumos.radio.stream.PinnedStations
 import com.quantumos.radio.stream.RadioDirectory
 import com.quantumos.radio.stream.WeatherClient
+import com.quantumos.appshell.SettingsStore
 import kotlinx.coroutines.launch
 
 /*
@@ -178,12 +180,34 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (_wx.value.loading) return
         viewModelScope.launch {
             _wx.value = _wx.value.copy(loading = true, error = null)
-            val pos = lastKnownPosition()
-            if (pos == null) {
-                _wx.value = WxState(error = "NO POSITION FIX — OPEN MAPS ONCE TO ACQUIRE ONE")
-                return@launch
-            }
-            _wx.value = WeatherClient.load(pos.first, pos.second)
+
+            /*
+             * THE OVERRIDE IS READ FIRST, AND THAT IS A FIX.
+             *
+             * On its first hardware outing this method took the position BEFORE reading the
+             * override and returned early when there was no fix -- so forcing a region did nothing
+             * at all, which is precisely the job the override was built for. The Director set
+             * ALERT REGION to JAPAN, saw it read back correctly in CONFIG, and still got nothing in
+             * WX, because the fetch never ran.
+             *
+             * A forced region does not need to know where the unit is: it has been told. It falls
+             * back to the region's reference position when there is no fix, and still prefers the
+             * real one when there is, so a forced region while standing in that region reads the
+             * Operator's actual prefecture rather than the capital.
+             */
+            val override = SettingsStore.loadWxRegionOverride(getApplication())
+            val fix = lastKnownPosition()
+            val pos = fix
+                ?: override?.let { WxRegions.referencePosition(it) }
+                ?: run {
+                    _wx.value = WxState(
+                        error = "NO POSITION FIX — OPEN MAPS ONCE TO ACQUIRE ONE, " +
+                            "OR FORCE A REGION IN CONFIG",
+                    )
+                    return@launch
+                }
+
+            _wx.value = WeatherClient.load(pos.first, pos.second, regionOverride = override)
         }
     }
 

@@ -7,6 +7,10 @@ import androidx.activity.compose.setContent
 import com.quantumos.appshell.engageFieldUnitDisplay
 import com.quantumos.appshell.hideSystemBars
 import androidx.activity.viewModels
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.quantumos.appshell.Phosphor
@@ -50,6 +54,24 @@ class ConfigActivity : ComponentActivity() {
             val hue by viewModel.phosphorHue.collectAsStateWithLifecycle()
             val bootPace by viewModel.bootPace.collectAsStateWithLifecycle()
             val region by viewModel.region.collectAsStateWithLifecycle()
+            val cuesEnabled by viewModel.cuesEnabled.collectAsStateWithLifecycle()
+            val killSwitch by viewModel.killSwitch.collectAsStateWithLifecycle()
+            val voiceEnabled by viewModel.voiceEnabled.collectAsStateWithLifecycle()
+            val voiceIsH2 by viewModel.voiceIsH2.collectAsStateWithLifecycle()
+            val callsign by viewModel.callsign.collectAsStateWithLifecycle()
+            val wxRegionOverride by viewModel.wxRegionOverride.collectAsStateWithLifecycle()
+
+            // QUARK's panel and COMMS can both move these while CONFIG sits in the background, and
+            // the ViewModel seeds them once at construction. Same resync discipline the launcher and
+            // the QUARK Assistant already run on ON_RESUME.
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) viewModel.resync()
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
 
             val themeColor = Phosphor.bright(hue)
             val themeColorDim = Phosphor.dim(hue)
@@ -68,6 +90,18 @@ class ConfigActivity : ComponentActivity() {
                     onCyclePhosphor = viewModel::cyclePhosphorHue,
                     onCycleBootPace = viewModel::cycleBootPace,
                     onCycleRegion = viewModel::cycleDeploymentRegion,
+                    cuesEnabled = cuesEnabled,
+                    onToggleCues = viewModel::toggleCues,
+                    killSwitch = killSwitch,
+                    voiceEnabled = voiceEnabled,
+                    voiceIsH2 = voiceIsH2,
+                    callsign = callsign,
+                    onToggleKillSwitch = viewModel::toggleKillSwitch,
+                    onToggleVoice = viewModel::toggleVoice,
+                    onToggleVoiceIdentity = viewModel::toggleVoiceIdentity,
+                    onSetCallsign = viewModel::setCallsign,
+                    wxRegionOverride = wxRegionOverride,
+                    onCycleWxRegion = viewModel::cycleWxRegion,
                     onOpenAvatarPreview = {
                         // Provisional dev-preview entry point (Phase 4b) -- setClassName avoids a
                         // Gradle dependency edge from :config onto :quark-avatar; both modules live

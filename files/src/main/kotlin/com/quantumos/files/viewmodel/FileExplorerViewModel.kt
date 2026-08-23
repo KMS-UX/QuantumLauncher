@@ -12,6 +12,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.quantumos.appshell.SoundRuntime
+import com.quantumos.core.SoundCue
 import com.quantumos.appshell.PhosphorHueRuntime
 import com.quantumos.core.AiAssistBridge
 import com.quantumos.core.AiAssistResult
@@ -694,8 +696,25 @@ class FileExplorerViewModel @JvmOverloads constructor(
     }
 
     // --- AI assist bridge calls (Core Apps Fix-Pass, Decision 86 -- see class doc) ---
+    /*
+     * FILES speaks through QUARK, so it sounds like her too.
+     *
+     * TWENTY-TWO CALL SITES route through this one function, which is why the cue belongs HERE and
+     * not at each of them. Her three wordless chirps have been in the sound bank since M6 and this
+     * module never played one; wiring the vocabulary rather than the call sites is the same move that
+     * gave every button in the OS a click at once.
+     *
+     * The mapping is direct because the states already match the palette: her posture IS the cue.
+     * SCAN is deliberately silent here -- it means "working", it is set repeatedly during a deep
+     * decrypt's stepped log, and chirping on each step would turn a status into a stutter.
+     */
     private fun triggerQuarkFeedback(state: QuarkChatState, message: String) {
         quarkState = state
+        when (state) {
+            QuarkChatState.HAPPY -> SoundRuntime.play(SoundCue.CHIRP_HAPPY)
+            QuarkChatState.WARN -> SoundRuntime.play(SoundCue.CHIRP_WARN)
+            else -> Unit
+        }
         _quarkConversation.value = _quarkConversation.value + ChatMessage("QUARK", message, false)
     }
 

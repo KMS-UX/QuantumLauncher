@@ -28,6 +28,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -119,6 +121,8 @@ import com.quantumos.core.PhosphorHue
 import com.quantumos.core.QuantumLauncherState
 import com.quantumos.core.ReelPager
 import com.quantumos.core.SoundCue
+import com.quantumos.core.LogRegister
+import com.quantumos.core.CrtPowerOn
 import com.quantumos.core.SystemReadiness
 import com.quantumos.core.VitalityState
 import com.quantumos.audio.AudioActivity
@@ -460,13 +464,36 @@ private fun BootSplash(
         BootLifecycleState.STEP_QUARK to "QUARK"
     )
 
-    // CRT power-on: a brief bright flash that falls off into the ceremony (one-shot, not an idle loop).
-    var flash by remember { mutableStateOf(0f) }
+    /*
+     * CRT power-on: the tube reaching brightness. One-shot, never an idle loop.
+     *
+     * WAS five hard steps -- alpha 1.0, 0.7, 0.4, 0.15, 0 at 45ms apiece -- i.e. a full-strength
+     * phosphor wash arriving and leaving in five visible jumps. The Director asked for it to be
+     * gentler and gradual, "like how the QUARK materialising VFX is", which is the right reference:
+     * a raster coming up is a physical event, and her scan-in is where this OS already models one.
+     * The curve lives in `:core/CrtPowerOn.kt` with tests; the shape is asymmetric on purpose.
+     *
+     * Timed to the BOOT PACE rather than to a constant. `CRT_POWER_ON` lasts exactly one step --
+     * 600ms on the shipping DELIBERATE pace, 100ms on the dev SNAPPY one -- so a fixed duration
+     * would either finish early and sit dark, or get cut off mid-wash when the lifecycle advanced.
+     * Spanning the step means the wash reaches zero on its own and there is nothing left to cut.
+     */
+    val powerOn = remember { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(lc) {
         if (lc == BootLifecycleState.CRT_POWER_ON) {
-            for (a in listOf(1f, 0.7f, 0.4f, 0.15f, 0f)) { flash = a; delay(45) }
-        } else flash = 0f
+            powerOn.snapTo(0f)
+            powerOn.animateTo(
+                targetValue = 1f,
+                animationSpec = androidx.compose.animation.core.tween(
+                    durationMillis = state.bootPace.stepDurationMs.toInt(),
+                    easing = androidx.compose.animation.core.LinearEasing,
+                ),
+            )
+        } else {
+            powerOn.snapTo(1f)   // past the beat: the curve is zero at 1f, so this is dark
+        }
     }
+    val flash = CrtPowerOn.glowAt(powerOn.value)
 
     Box(
         Modifier
@@ -782,7 +809,7 @@ private fun InstrumentTile(
     val edge = if (available) color else dimColor
     Column(
         modifier
-            .clickable { onClick() }
+            .clickable { QuantumRuntime.playCue(SoundCue.UI_CLUNK); onClick() }
             .border(BorderStroke(1.dp, edge))
             .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -1268,7 +1295,7 @@ private fun ActionCell(
     val edge = if (active) color else dimColor
     Column(
         modifier
-            .clickable { onClick() }
+            .clickable { QuantumRuntime.playCue(SoundCue.UI_CLUNK); onClick() }
             .border(BorderStroke(1.dp, edge))
             .padding(horizontal = 12.dp, vertical = 12.dp)
     ) {
@@ -1588,7 +1615,7 @@ private fun AppCell(
 
     Column(
         modifier = Modifier
-            .clickable { onClick() }
+            .clickable { QuantumRuntime.playCue(SoundCue.UI_CLUNK); onClick() }
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1642,6 +1669,7 @@ private fun StatusChannelScreen(
 ) {
     val v = state.vitality
     val conn by vm.connectivity.collectAsState()
+    val context = LocalContext.current
 
     // Readiness uses --warn ONLY for the genuine alert (CRITICAL), per the design tokens.
     val readinessColor = when (v.readiness) {
@@ -1662,15 +1690,63 @@ private fun StatusChannelScreen(
         ReadoutRow("CORE TEMP", String.format(Locale.US, "%.1f°C", v.coreTempCelsius), color, dimColor, font)
         ReadoutRow("UPTIME", formatUptime(v.systemUptimeMs), color, dimColor, font)
         ReadoutRow("LINK", if (conn.connected) conn.transport else "OFFLINE", color, dimColor, font)
+        /*
+         * STORAGE, which the M2 brief asked for and this screen never showed.
+         *
+         * Read from StatFs on the data directory rather than the external volume: that is the space
+         * that actually constrains this unit -- QUARK's weights, the voice model, CAM's spool and
+         * FILES' archive all live there, and it is the number that decides whether the next import
+         * succeeds.
+         */
+        val storage = remember { readStorage(context) }
+        ReadoutRow("STORAGE", storage, color, dimColor, font)
+
         Spacer(Modifier.height(4.dp))
         Text("----------------------------------------", color = dimColor, fontFamily = font, fontSize = 13.sp)
         ReadoutRow("READINESS", v.readiness.name, readinessColor, dimColor, font)
+
+        /*
+         * QUARK's own readiness, on the vitals page.
+         *
+         * She is the largest subsystem in the OS and STATUS said nothing about her at all -- an
+         * Operator wanting to know whether she was answering from the on-device model or the banked
+         * library had to open her panel and read two separate controls. Vitality is operational
+         * readiness, and whether the assistant is at full capability is exactly that.
+         *
+         * Reported, not judged: BANKED LIBRARY is a legitimate operating state, not a fault, so it
+         * is dim rather than --warn.
+         */
+        val killSwitch by QuantumRuntime.killSwitchActive.collectAsState()
+        val voiceOn by QuantumRuntime.voiceEnabled.collectAsState()
+        Spacer(Modifier.height(4.dp))
+        ReadoutRow(
+            "QUARK",
+            if (killSwitch) "BANKED LIBRARY" else "ON-DEVICE MODEL",
+            if (killSwitch) dimColor else color, dimColor, font,
+        )
+        ReadoutRow("VOICE", if (voiceOn) "ENABLED" else "MUTED", if (voiceOn) color else dimColor, dimColor, font)
 
         // CONFIG's Boot Pace / Deployment Region rows used to live inline here (M6). SIGNAL + CONFIG
         // Task Brief §3 makes CONFIG a real docked module and the single settings home — this inline
         // hop is removed so there is exactly one settings surface, not two (brief acceptance §5).
     }
 }
+
+/**
+ * Free and total space on the volume the unit's own data lives on.
+ *
+ * Rounded to whole gigabytes deliberately. A storage readout to two decimal places states a
+ * precision that changes while you are reading it, and this OS has already settled that argument
+ * once with RADIO's reception meter.
+ */
+private fun readStorage(context: android.content.Context): String = runCatching {
+    val stat = android.os.StatFs(context.filesDir.absolutePath)
+    val freeGb = stat.availableBytes / 1_000_000_000.0
+    val totalGb = stat.totalBytes / 1_000_000_000.0
+    String.format(Locale.US, "%.0f / %.0f GB FREE", freeGb, totalGb)
+    // An unreadable volume is reported as such rather than shown as zero, which would read as a
+    // full disk and is a materially different claim.
+}.getOrDefault("UNREADABLE")
 
 // Aligned label/value line in the terminal-readout strip style (monospace, dim label, bright value).
 @Composable
@@ -1709,11 +1785,14 @@ private fun LogChannelScreen(
 ) {
     val logs by vm.engine.systemLogs.collectAsState()
     // Engine caps storage at 150; render the recent window. Most-recent stays visible (auto-scroll to end).
-    val recent = remember(logs) { logs.takeLast(100) }
+    val recent = remember(logs) { LogRegister.parseAll(logs.takeLast(100)) }
+    val subsystems = remember(recent) { LogRegister.subsystemsIn(recent) }
+    var filter by rememberSaveable { mutableStateOf<String?>(null) }
+    val shown = remember(recent, filter) { recent.filter { LogRegister.matches(it, filter) } }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(recent.size) {
-        if (recent.isNotEmpty()) listState.animateScrollToItem(recent.lastIndex)
+    LaunchedEffect(shown.size, filter) {
+        if (shown.isNotEmpty()) listState.animateScrollToItem(shown.lastIndex)
     }
 
     if (recent.isEmpty()) {
@@ -1723,19 +1802,81 @@ private fun LogChannelScreen(
         return
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        items(recent) { entry ->
-            // Strip the raw epoch-millis prefix the engine stamps ("[<millis>] message").
+    Column(Modifier.fillMaxSize()) {
+        /*
+         * Subsystem filter, built from what the log ACTUALLY contains rather than from a fixed list.
+         * A module that has emitted nothing this session does not get a tab -- a filter offering a
+         * choice that yields an empty screen is a control that appears broken.
+         *
+         * Same `[TAG]` selection vocabulary as the COMMS tab strip and the channel selector, so this
+         * is the third surface using it rather than the first inventing its own.
+         */
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                text = "> ${entry.substringAfter("] ")}",
-                color = color,
-                fontFamily = font,
-                fontSize = 12.sp
+                text = if (filter == null) "[ALL]" else " ALL ",
+                color = if (filter == null) color else dimColor,
+                fontFamily = font, fontSize = 11.sp,
+                modifier = Modifier
+                    .clickable { QuantumRuntime.playCue(SoundCue.UI_CLUNK); filter = null }
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
             )
+            subsystems.forEach { tag ->
+                val on = filter == tag
+                Text(
+                    text = if (on) "[$tag]" else " $tag ",
+                    color = if (on) color else dimColor,
+                    fontFamily = font, fontSize = 11.sp,
+                    modifier = Modifier
+                        .clickable { QuantumRuntime.playCue(SoundCue.UI_CLUNK); filter = tag }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                )
+            }
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            items(shown) { record ->
+                /*
+                 * The timestamp was being COMPUTED AND THROWN AWAY: the engine stamps every line and
+                 * this screen stripped it with `substringAfter("] ")`. A field log without times is
+                 * a much weaker instrument than one with them, and the data was already there.
+                 *
+                 * A line that carried no stamp shows no time rather than a fabricated 00:00:00.
+                 */
+                Row {
+                    LogRegister.clock(record.timeMs)?.let {
+                        Text(
+                            text = "$it ",
+                            color = dimColor,
+                            fontFamily = font,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    record.subsystem?.let {
+                        Text(
+                            text = "$it ",
+                            color = dimColor,
+                            fontFamily = font,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Text(
+                        text = record.message,
+                        color = color,
+                        fontFamily = font,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
         }
     }
 }

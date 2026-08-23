@@ -11,6 +11,432 @@ block at the end of every session.
 ---
 
 ## ▶ RESUME HERE
+**Current milestone:** **CHECKPOINT β IS CUT.** FIELD NET was proven on hardware — the last unproven
+subsystem — and the four remaining items were built and closed.
+
+`test` + `assembleDebug` + `assembleRelease` green; **302 unit tests, 0 failures** (277 → 302:
++8 addressing, +17 `WebTerminalTest`). Signed release verified: `CN=QuantumOS Field Unit`,
+SHA-256 `b0b88952…`. Nothing committed.
+
+**The job now is `CHECKPOINT-BETA.md`** — the verification pass. Scope is frozen.
+
+> ### Two generous readings in a good report, both wrong
+> **"Not able to reply from laptop — I think that's intended."** Not intended: the peer script only
+> transmitted via `--send` at launch, so plain runs looked receive-only. It prompts now, input on a
+> thread executor so incoming traffic still prints mid-sentence.
+> **`RADIO REPORT` said "service down" after a SUCCESSFUL session.** The defect was that the report
+> **never said whether the net was open** — "stowed, so no service" and "open, registration failed"
+> read identically. That is the failure the report was built to fix, reproduced inside the fix. It
+> leads with the net status now.
+> Chasing it found a real race: `open()` set "REGISTERING SERVICE" AFTER `startServer`, and
+> `onServiceAdded` lands on a binder thread — so a fast registration could publish ON_NET and be
+> overwritten back, leaving the strip a step behind while the radio advertised fine.
+>
+> ### QOS2 — addressing
+> Body is `<from>|<to>|<text>`, `*` for the net. **QOS1 still accepted, read as broadcast** — correct,
+> not courteous: a protocol with no addressing sent everything to everyone. The protocol TAG decides
+> how the body splits, never its shape.
+> **The warning got MORE careful, not less.** Addressing is routing, not confidentiality — BLE
+> notifies every subscriber regardless. Now: `ADDRESSED, NOT PRIVATE — USE CIPHER.`
+>
+> ### The field terminal
+> Hand-rolled HTTP; no library, because the whole surface is one page and two endpoints and every
+> dangerous line is in `:core` under 17 tests. **A GATT service is reachable within metres; an HTTP
+> server is reachable by the whole subnet** — hence a pairing code checked *before* the path (so 403
+> and 404 are indistinguishable to a prober), regenerated every start, compared in constant time, and
+> **no filesystem at all** — absent, not filtered.
+> **QR burst now hands out the terminal's URL**: point a stock camera at the unit, land in a two-way
+> conversation with nothing installed. The browser gets **its own channel, not a bridge** — relaying
+> would rebroadcast a stranger's words under this unit's callsign.
+> Serves over the EXISTING network; the hotspot path is a separate feature, flagged not faked.
+>
+> ### β sequencing
+> The Director approved all four items including β, and β had to go **last**. Stamping a milestone and
+> then adding three features to it is not a milestone.
+
+## Round 17 (previous) — the sound pass
+**Current milestone:** **the sound pass** — the OS gains its voice.
+
+`test` + `assembleDebug` green; **277 unit tests, 0 failures** (unchanged; this pass is wiring and
+audio synthesis, neither unit-testable off-device). Nothing committed.
+
+**FIELD NET is still the one subsystem never confirmed working on hardware.**
+
+> ### The audit, which changed the plan
+> Cue call sites before: `:app` **9**, `:quark-avatar` **2**, **and zero in every other module** —
+> COMMS, FILES, AUDIO, CAM, MAPS, RADIO, SIGNAL, CONFIG, NAV, and the shared controls.
+> `SoundEngine` was moved to `:app-shell` in **Phase 19** specifically so docked modules could reach
+> it, and its class comment ends "Every docked module gains sound". **Nothing ever called it.** The
+> move made sound possible and that got mistaken for making it happen. Two engines were also running
+> (`:app` and `QuarkProjection`), with two independent ideas of stealth.
+>
+> ### The fix is a seam, not a sprinkle
+> `SoundRuntime` (`:app-shell`) holds the one engine, reads stealth from live state, gates on a
+> persisted preference. **The cue then went into `QuantumButton` and `QuantumToggle`**, so the OS
+> gained its click everywhere at once: **11 controls in :app, 16 in COMMS, 14 in FILES, 9 in OPTICS,
+> 5 in SIGNAL, 4 in AUDIO, 4 in RADIO — with zero call sites added in any of them.** `cue` is a
+> parameter, so silence is what gets declared.
+>
+> ### Where the palette earns itself
+> A cue can carry DIRECTION, and three places use it: the toggle (granted going ON, clunk going OFF),
+> the **cipher** (granted/denied on the result — the literal access decision the pair was specified
+> for), and a **failed field-net transmit** (buzz, otherwise the quietest failure in the OS).
+> Incoming traffic gets QUARK's **scan chirp**, not the select clunk: one is the unit reporting, the
+> other is the Operator acting.
+> FILES: 22 call sites route through one `triggerQuarkFeedback`, so the mapping went there. SCAN is
+> left silent — it fires repeatedly during a stepped decrypt and would stutter.
+>
+> ### The mute question
+> **Not folded into Stealth.** Stealth mutes, but it also dims the display and changes QUARK — it is
+> a posture, not a volume control. CONFIG gains `SOUND CUES: ENABLED / SILENT`, defaulting on, with a
+> line saying it is separate from Stealth, because both mute and either could be mistaken for the other.
+>
+> ### Director's calls
+> **Density: every control** (confirmed, not assumed). **Boot sweep stays cold-boot only** — docking
+> is a navigation, not a power-up.
+> Still deliberately silent: APPS grid cells, COMMS channel tabs, the LOG filter row, QUARK's command
+> rail. One line each if the device says the OS feels uneven.
+
+## Round 16 (previous) — QR burst + gentle power-on
+**Current milestone:** **QR burst** — the transport that reaches a device with nothing installed —
+and a **gentle cold-boot power-on**, both at the Director's request.
+
+`test` + `assembleDebug` green; **277 unit tests, 0 failures** (264 → 277: +7 `QrBurstTest`,
++6 `CrtPowerOnTest`). Nothing committed — the Director commits personally.
+
+**FIELD NET is still the one subsystem never confirmed working on hardware.**
+
+> ### The cold-boot power-on
+> Was alpha `1.0, 0.7, 0.4, 0.15, 0` at 45ms apiece — full-strength phosphor in five visible jumps.
+> Now a smoothstepped asymmetric curve (fast strike, long decay, peak 0.55) in `:core/CrtPowerOn.kt`.
+> **Not a violation of "stepped, not interpolated":** `QuarkMaterialise` already carries the
+> precedent — the rule governs STATE changes, and a tube reaching brightness is hardware waking up.
+> **Timed to the boot pace**, since `CRT_POWER_ON` lasts exactly one step (600ms DELIBERATE / 100ms
+> SNAPPY), and the curve reaches zero on its own — the old one ended by ASSIGNING zero when the state
+> advanced, which could chop the wash off mid-brightness.
+>
+> ### QR burst
+> `FieldLink`'s frames are already printable UTF-8, so a burst is the same frames on a screen. **One
+> wire format** — a frame read off a screen can be typed into a BLE tool.
+> **The code is black-on-white, and the house palette loses that argument on purpose.** Inverted QR
+> is legal and reads fine in scanner apps; it does NOT read reliably on the stock iOS camera, which
+> is precisely the audience. The CODE is standard, the SURFACE around it is house.
+> **New dependency: `com.google.zxing:core`** — second in many rounds. A QR encoder is ~800 lines of
+> Reed-Solomon and mask selection **where a subtle bug yields a code that looks perfect and does not
+> scan**. Pure Java, so `:core` keeps its Android-free testability.
+> **Tests DECODE rather than inspect.** That caught the likeliest real bug: ZXing defaults to
+> ISO-8859-1, so CJK encoded with the defaults gives a scannable code full of rubbish.
+> **One way, and not addressing** — it addresses physically by pointing a screen at someone. The BLE
+> net still broadcasts to every linked unit.
+>
+> ### Next: the sound pass
+> Director's stated order was FIELD NET → QR burst → sound. The palette is fully specified and
+> `SoundEngine` synthesises; **most surfaces never call it.** Largest remaining gap between the design
+> canon and the build.
+
+## Round 15 (previous) — Fold 6 round 8 fixes
+**Current milestone:** Fold 6 round 8 fixes. Two results came back as cleared or nearly cleared and
+both were defects.
+
+`test` + `assembleDebug` green; **264 unit tests, 0 failures** (261 → 264). Nothing committed.
+
+> ### The close dialog could not draw
+> `ChannelsScreen` runs inside `CommsScreen`'s `Column(fillMaxSize())`, so its children are COLUMN
+> ROWS. The confirmation dialog is `fillMaxSize()` and was a sibling of the pane content, which
+> already takes the whole height — it composed, measured to zero, drew nothing. Wrapped in a Box now.
+> **A modal not inside an overlay container is not a modal, it is another row.**
+> The Director offered "if that's what you meant, test cleared". It was not, and taking that offer
+> would have shipped it.
+>
+> ### Tokyo resolved to CHIBA, and the test passed by 700 metres
+> Chiba's box reached west to 139.7 and was tested before Tokyo's, so **Tokyo Station, Shinjuku,
+> Shibuya, Ginza, Asakusa and Haneda all resolved to CHIBA.** The capitals sweep missed it because
+> its one Tokyo coordinate (35.6895/139.6917) sits **0.008 degrees — about 700 m — west of the
+> boundary**: the single point representing the largest city in the country was the one that passed.
+> **A capital sits near the middle of its prefecture by construction**, so a capitals-only sweep
+> probes interiors and never edges. `JmaAreasTest` now pins ten points across Tokyo, the six
+> neighbours it must not swallow, and seven border-adjacent second cities — 66 points, which
+> immediately surfaced two more real errors (Kawaguchi taken by Tokyo, Kitakyushu taken by Yamaguchi
+> **across the Kanmon Strait**). Kanto reordered so Tokyo is tested first.
+>
+> ### Answers
+> **QR burst does not solve addressing** — it sidesteps it by making the addressing physical. The BLE
+> net is unchanged; a per-callsign channel there is still a view of a broadcast. Independent work.
+> **50/50 pane split CONFIRMED** on the crease. **Undrawn glyphs deferred** to a future art session.
+
+## Round 14 (previous) — pre-retest build-out
+**Current milestone:** pre-retest build-out — OPTICS shutter QOL, COMMS peer channels + deletion, a
+laptop BLE peer script, and STATUS/LOG depth. Plus a transport analysis the Director asked for.
+
+`test` + `assembleDebug` green; **261 unit tests, 0 failures** (250 → 261: +11 `LogRegisterTest`).
+Nothing committed — the Director commits personally.
+
+> ### The transport question, reframed — DECISION PENDING
+> *"Communicate with other devices without the others installing anything."* That is a different
+> requirement from the one FIELD NET was built to, and against it **BLE GATT fails**: a raw GATT
+> service needs a scanner app on the far end. **Web Bluetooth does not exist on iOS at all.** What
+> reaches anyone with nothing installed is a **browser** or a **camera**.
+> Three transports for three jobs: **BLE** (unit-to-unit, keep it), **QR burst** (unit-to-anyone,
+> one-way, no infrastructure — and `FieldLink`'s frames are already printable text, so the protocol
+> work is done), **local web terminal** (bidirectional, hotspot + served page, largest build, and it
+> introduces a pairing-code security question BLE never had). Recommendation: QR burst first.
+> Full analysis in `art/quark-avatar/PRODUCTION_LOG.md` Phase 37.
+>
+> ### OPTICS — shutter hidden over full-screen panels
+> The Shell draws the shutter above its content, so the collar floated over anything the module
+> opened. Hidden for the calibration panel (reported) and the chemical develop console (same defect,
+> and pressing it mid-develop would be actively wrong — flagged, then approved).
+>
+> ### COMMS — peer channels and deletion
+> A transmission lands in FIELD-NET (net-wide log, in order) AND a per-callsign channel; neither
+> substitutes for the other. **Channels are created by traffic, never by presence.**
+> **A peer channel is not a private line** — BLE notifies every subscriber and the frame has no
+> addressing, so every peer channel says so in `--warn`. Real addressing is a protocol bump.
+> Deletion refuses FIELD-NET (the only channel that can always send), guarded in the ViewModel rather
+> than only the UI, and the confirm names the transmission count rather than asking "are you sure".
+>
+> ### `tools/fieldnet_peer.py`
+> A `bleak` central using the laptop's OWN Bluetooth — what nRF Connect for Desktop does not do. Its
+> chunker was verified against the Kotlin spec, not assumed: pinned frame matches byte-for-byte, CJK
+> respects the 20-byte floor with no split codepoints, shuffled+duplicated round trip reassembles.
+>
+> ### STATUS and LOG
+> STATUS gains STORAGE (asked for in the M2 brief, never built) and QUARK's brain/voice state.
+> **LOG was throwing away structure that had been there since M2:** the engine stamps every line and
+> the screen stripped it with `substringAfter("] ")`, discarding the timestamp AND the subsystem tag.
+> `:core/LogRegister.kt` parses what is already emitted rather than changing forty call sites, adds a
+> filter built from tags actually present, and **invents no severity** — keyword-matching "FAIL" into
+> an error level would be a confident readout on data that does not support it.
+
+## Round 13 (previous) — Fold 6 round 7 fixes
+**Current milestone:** **Fold 6 round 7 fixes.** The Director sideloaded three rounds at once; all
+cleared except FIELD NET and the Japan alert feed. Both short reports turned out to be several
+separate faults each.
+
+`test` + `assembleDebug` green; **250 unit tests, 0 failures** (246 → 250). Not re-tested on hardware.
+Nothing committed — the Director commits personally.
+
+> ### My tooling advice was wrong, and it cost the test
+> **nRF Connect for Desktop does not scan with a laptop's built-in Bluetooth** — it drives an
+> external nRF52 dongle over USB. The laptop half of the FIELD NET test could never have worked. Use
+> **Bluetooth LE Explorer** (Microsoft Store) or a `bleak` script on Windows; **the iPhone is the
+> better peer** and should be primary. Pointing nRF on the Fold at itself also cannot work — we
+> filter scans to our service UUID, and it is the same radio.
+>
+> ### Three real radio bugs, none of which threw
+> **1. `onCharacteristicReadRequest` was never overridden.** A GATT server must call `sendResponse`
+> itself; `characteristic.value` is the CLIENT's cache. The callsign characteristic **could never
+> once have been read** — step 3 of our own test procedure, dead on arrival.
+> **2. No GATT operation queue.** BLE allows one outstanding op per connection;
+> `chunks.forEach { write(it) }` dropped everything after the first. Single-chunk messages would have
+> looked fine; **the CJK test — the one flagged as most likely to break — is exactly multi-chunk.**
+> Operations are queued and drained on completion callbacks now.
+> **3. Advertising started before `onServiceAdded`.** A fast peer could find an empty service list.
+> Advertising waits for registration, and the status no longer claims ON_NET before the advertiser
+> accepts.
+>
+> ### The panel now distinguishes its own failure modes
+> `[ RADIO REPORT ]` — radio on / cleared / can advertise / service up / listening / linked / MTU /
+> queue depth. `[ SELF TEST ]` — pushes a real chunked transmission through the real protocol with no
+> radio, at the smallest MTU so the multi-chunk path is what is exercised. Separates "protocol
+> broken" from "no peer".
+>
+> ### Japan: the override could not do its job
+> `refreshWx()` returned early on a missing GPS fix **before reading the override**, so forcing a
+> region did nothing. It now reads the override first and falls back to the region's reference
+> position, while still preferring a real fix — so forcing JAPAN while in Japan reads the actual
+> prefecture, not Tokyo.
+>
+> ### And WX collapsed three states into one
+> `WxState` exists to keep "no warnings in force" apart from "we cannot see". Making BEST_EFFORT
+> fetchable created a THIRD case — fetched, read, genuinely empty — and the rendering was still keyed
+> on OFFICIAL, so it printed the source note: a label with no verdict in it. Fetched-and-empty,
+> never-fetched and unreadable all looked identical. **The exact collapse the type was designed to
+> prevent, reintroduced by widening the fetch without widening the vocabulary.**
+> Four outcomes, four lines now, plus `alertsChecked` / `alertsCheckedButUnofficial` /
+> `alertsUnreadable` in core, with tests pinning all three apart.
+
+## Round 12 (previous) — settings home, APPS icons, COMMS cut, Japan alerts
+**Current milestone:** four backlog items cleared before a sideload — the **settings home**, the
+**APPS-grid coverage**, the **COMMS fiction cut**, and the **Japan alert feed with a region override**.
+
+`test` + `assembleDebug` green; **246 unit tests, 0 failures** (219 → 246: +12 `JmaAreasTest`,
++15 `AppGlyphsTest`). Nothing committed — the Director commits personally.
+
+**THREE rounds are now stacked unverified on hardware:** two-pane reflow, FIELD NET, and this one.
+One sideload should cover all three; the checklist is in
+`art/quark-avatar/PRODUCTION_LOG.md` → RESUME HERE.
+
+> ### COMMS — the seeded channels are gone (Director's call)
+> COMMAND, CIPHER-DEC, BEACON-NET and TELEM-FEED carried canned traffic, and `[ SIGNAL CHECK ]`
+> fabricated more on demand. Once FIELD NET carried real transmissions they were indistinguishable
+> from it in one list. Offered label-vs-cut; the Director cut.
+> **Grepping for readers before deleting found dead fiction too:** `SatelliteLink` / `satellites`
+> (QSAT-ALPHA/BETA/GAMMA) and `activeBeacons` / `triggerDistressBeacon` / `clearBeacons` were seeded,
+> declared and read by NOTHING — round 8 replaced the satellites with real passes and left these.
+> **The cut improved the two-pane split.** `channels | content` had nothing for the first pane, so it
+> is now **roster | log**: net status, callsign and peers on one side, transmissions on the other.
+>
+> ### The settings home — one source of truth, not one place to tap
+> CONFIG gains QUARK's voice, voice identity and brain fallback, plus the FIELD NET callsign and a WX
+> alert-region override. **QUARK's panel was deliberately NOT removed** — it is where the Operator
+> already is when they want to mute her. Both surfaces read and write the same `SettingsStore` keys,
+> so they cannot disagree, which is the actual problem. The header copy changed because the old line
+> ("THE ONLY SETTINGS SURFACE") had gone stale.
+> **The kill switch is persisted.** It was process-only, and the HOME process never dies, so it
+> behaved as if persisted until it did not. The callsign moved out of its own pref file into the
+> shared store.
+>
+> ### APPS grid — rules doubled, two findings
+> Regional apps this unit actually carries (WeChat, LINE, QQ, KakaoTalk, Alipay, Octopus) all fell
+> through to a filtered real icon before. **Order is load-bearing:** TikTok's id
+> (`com.zhiliaoapp.musically`) contains "music" and took the music note. And a reachability test
+> found a real hole — Samsung's recorder is `voicenote`, which matched no rule, so a drawn mark was
+> unreachable. **Correction to the old backlog line:** the remaining 31 are *undrawn glyphs*, an art
+> job, not unmapped rules.
+>
+> ### Japan — the resolver, and thirteen invisible errors
+> JMA keys warnings by prefecture area code, so this is a position-to-prefecture resolver, not a URL.
+> Codes derive as JIS × 10000 (Hokkaido's districts and Kagoshima/Amami are the two real exceptions).
+> **Fifty hand-written boxes had thirteen errors**, all the same shape: drawn into a neighbour tested
+> later, so the neighbour's capital silently took the wrong warnings — Kyoto as Shiga, Nagoya as
+> Gifu, Hiroshima as Shimane, Chiba as Ibaraki. Found by pinning all 46 capitals and resolving them
+> **in a batch**; four runs were wasted fixing one per cycle first.
+> Japan stays **BEST_EFFORT, never OFFICIAL**, so `alertsAreAuthoritative` is false. An unmapped
+> position reports NONE rather than a default prefecture. An unknown code renders as `WARNING CODE nn`
+> rather than being dropped.
+>
+> ### The region override
+> The Japanese feed cannot be tested from Hong Kong — region comes from the GPS fix. CONFIG now has
+> `ALERT REGION: AUTO / HONG KONG / JAPAN / MACAO / CHINA`; a forced region is marked FORCED in the
+> source note and carries a `--warn` line on the row, so it can never read as detected.
+
+## Round 11 (previous) — FIELD NET over BLE GATT
+**Current milestone:** **FIELD NET** — real unit-to-unit transmissions over BLE GATT. The last item
+from the Director's original COMMS list, and the first traffic in the OS that is not seeded.
+
+`test` + `assembleDebug` green; **219 unit tests, 0 failures** (196 → 219: +23 `FieldLinkTest`).
+Nothing committed — the Director commits personally.
+
+**Not on hardware.** Neither this nor last round's two-pane reflow has had a Fold 6 pass. The debug
+APK is built. FIELD NET's radio layer has no unit tests and cannot have any.
+
+> ### The transport, decided before building
+> **BLE GATT**, after confirming nothing better is universal: Wi-Fi Aware and Nearby Connections are
+> Android-only, AWDL and Multipeer Apple-only, Wi-Fi Direct excludes iOS. The one real rival is a
+> local-only hotspot carrying TCP + mDNS — far faster, and it loses on identity rather than
+> capability, because it makes the Operator join an SSID by hand. Recorded in `FieldLink.kt` as the
+> transport to reach for if unit-to-unit FILE transfer is ever wanted.
+>
+> ### The wire format is text because of what we can test with
+> There is no QuantumOS for iOS, so the only cross-platform peer available is a **generic BLE
+> utility**. That is only usable if a human can read and type the payloads, so the frame is printable
+> UTF-8: `QOS1:<msgId>:<idx>/<total>|<callsign>|<text>`. A whole transmission reads
+> `QOS1:7:1/1|RECON-2|North ridge clear.` The service UUID spells QUANTUMOS in ASCII hex for the same
+> reason — it has to be hand-typed into a scan filter.
+>
+> ### `:core/FieldLink.kt` — pure, 23 tests
+> Chunking on UTF-8 **byte** boundaries that never split a codepoint (CJK is ordinary here, not
+> exotic), per-peer reassembly, out-of-order and duplicate handling, expiry driven by an injected
+> clock, and a bounded set of rejection reasons. Two real bugs came out of it, neither of which would
+> have thrown: **`isLetterOrDigit()` is Unicode-aware**, so a CJK callsign passed normalisation and
+> then failed validation (the two tests now share one predicate); and a **retried final chunk opened
+> a phantom partial** that could never complete.
+>
+> ### `:comms/link/FieldNetRadio.kt` — both GATT roles
+> Peripheral (advertise + host the service; peers write inbound and subscribe outbound) AND central
+> (scan, connect, write into other units). Both, because two units are symmetric but a generic tool
+> is always a central. Per-peer MTU, so one slow link does not slow the net.
+>
+> ### Honesty, where it now costs something
+> A failed transmit is **not** appended to the log — it would render exactly like a delivered one.
+> `[ SIGNAL CHECK ]` is not offered on FIELD NET, because it fires canned traffic into the one log
+> that is real. `FieldNetStatus` has no "off, reasons unknown": NO_RADIO / RADIO_OFF / NO_CLEARANCE
+> are three remedies, and LISTEN_ONLY is a real state (central-only chipsets, every emulator), not a
+> failure. Peer signal is four discrete bars, not a percentage — same call as RADIO's meter.
+>
+> ### A pre-existing bug found on the way in
+> `ChannelsScreen` never called `selectChannel`, and `sendMessage()` reads `state.selectedChannel` —
+> so **every transmission landed on COMMAND** whatever channel was open. Invisible while every
+> channel was seeded fiction; it would have been FIELD NET's first defect.
+>
+> ### Not a background service
+> The net lives only while the FIELD NET channel is open. The launcher is the HOME app and never
+> dies, so a background net would advertise the Operator's presence permanently.
+
+## Round 10 (previous) — two-pane reflow + release keystore
+**Current milestone:** **two-pane reflow** — QUARK, FILES and COMMS. The Director's chosen next
+build, approved after Phase 32 and deferred until hinge awareness had passed on hardware on its own.
+Plus a new **release keystore**, which clears the last thing standing in front of Checkpoint β.
+
+`test` + `assembleDebug` + `assembleRelease` green locally; **196 unit tests, 0 failures**
+(182 → 196: +14 `PaneReflowTest`). Nothing committed — the Director commits personally.
+
+**Not yet on hardware.** Everything below is emulator/logic-verified only, and the standing rule
+says that is not the judge. The debug APK is built and ready to sideload.
+
+> ### The split of responsibility, which is the part that matters
+> Two different questions, answered in two different places, because they need different information:
+> * **"Should this surface be two panes at all?"** — about the SCREEN and the crease across it, and
+>   it has to be answered before either branch is composed. That is `:core/PaneReflow.kt` —
+>   `paneSplit(width, height, hinge)`, pure arithmetic, **14 unit tests**, no Compose. Every prior
+>   adaptive decision in this repo lived inside the composable that needed it and so could only be
+>   checked on a device; this one has real edge cases and getting it wrong puts a control in the fold.
+> * **"Where exactly does the boundary go?"** — about the CONTAINER. `TwoPane` measures its own
+>   origin in the window and corrects. Caught before it shipped: QUARK's content starts at the window
+>   origin, FILES's starts inside the App Shell's padded content area, and feeding a window-coordinate
+>   crease straight into the second puts the divider *beside* the fold — the exact failure the whole
+>   feature exists to prevent, arriving by the back door. `PaneSplit.onCrease` is what distinguishes
+>   "put the divider at 380dp" from "put the divider in the middle", and it is asserted, not assumed.
+>
+> ### The one rule the logic encodes
+> **When there is a separating hinge, the split IS the hinge** — never a fraction that happens to be
+> near it. A 50/50 split of the inner display lands within a few dp of the crease and looks right in
+> a screenshot, but the gutter is the physical gap. And the corollary, which is where the interesting
+> test is: **if the crease is too close to one edge for both panes to be usable, the answer is SINGLE,
+> not "split somewhere else"**. Splitting off-crease to rescue a two-pane layout would be the one
+> thing this is here to stop; single-pane surfaces already have `avoidHinge` for that case.
+>
+> ### QUARK — the 300dp spacer is gone on a wide screen
+> She takes one pane at full size, the conversation and rail take the other. `PRESENCE_HEADROOM` was
+> only ever buying clearance over her face by pushing the conversation down the screen; beside her
+> there is nothing to clear, so it is not emitted — and neither is the scrim, which was a fix for an
+> overlap that no longer exists. `avoidHinge` is also dropped in two panes: the pane boundary is
+> already ON the crease, so hinge avoidance would be a second opinion about the same fold, and a
+> wrong one — it would slide her out of the pane she was just given.
+> **HOLSTER still collapses to one pane**, deliberately: holstered there is no conversation to give a
+> pane to, and answering "let me look at her" with half a screen answers a different question.
+>
+> ### FILES — explorer | document
+> Already written as `if (selected != null) document else explorer`, i.e. list-then-detail spelled
+> out. Both branches were lifted **verbatim** into `SectorPane` and `DocumentPane` and the compact
+> path calls them in the same order — a reflow should move tested content, not re-author it.
+>
+> ### COMMS — channels | thread
+> Same shape. Two things went with the split: the `◄ CHANNELS` back control is **hidden** in two panes
+> (it returns to a list that is already on screen — a control that appears to do nothing is the
+> failure mode this project keeps writing down), and the open channel now gets a **selection wash** in
+> the list, because in two panes the list stays visible and has to show which row is being read.
+> `openChannel` also moved from `remember` to `rememberSaveable`: folding is a configuration change,
+> and this feature is the reason folding mid-task is now a thing, so losing the open channel on the
+> fold would be a regression introduced BY the feature.
+>
+> ### Release signing — Checkpoint β is unblocked
+> New 4096-bit RSA keystore, `app/release.keystore`, alias `quantumos`, valid 30 years, both
+> passwords `quantumos-field-unit`, written to `keystore.properties`. **Both files are gitignored and
+> exist only on this machine** — if it is lost, so is the signing identity. Proven end to end rather
+> than assumed: `assembleRelease` is green and `apksigner verify --print-certs` reports
+> `CN=QuantumOS Field Unit` (SHA-256 `b0b88952…`). The Director confirmed a new identity is fine
+> since every sideload test is a fresh install anyway.
+>
+> ### A build-lock finding that contradicts the standing note
+> The `FileSystemException … classes.jar` came back, and this time **the Gradle daemon itself was the
+> holder** — a single `java.exe`, no separate `KotlinCompileDaemon` (`in-process` strategy is set, so
+> there was none to blame). Proven rather than guessed: `--stop`, then delete the jar, which
+> succeeded. Phase 31's note that `--stop` does not kill the *Kotlin* daemon is still true; it is just
+> not the only cause. **`gradlew --stop` + delete the stale jar clears both.**
+
+## Round 9 (previous) — core modules made real
 **Current milestone:** core modules made real — **CONFIRMED ON THE FOLD 6, whole set.** Round 9
 completed the features (live directory + pinning, WX band, real satellite passes) and the Director
 sideloaded and tested everything: streaming through the portal chain, directory + pinning, WX, the

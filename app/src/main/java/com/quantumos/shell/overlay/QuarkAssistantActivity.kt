@@ -88,6 +88,9 @@ import com.quantumos.appshell.GlyphLabel
 import com.quantumos.appshell.SegmentedGauge
 import com.quantumos.appshell.rememberFoldState
 import com.quantumos.appshell.avoidHinge
+import com.quantumos.appshell.rememberPaneSplit
+import com.quantumos.appshell.primaryPane
+import com.quantumos.appshell.secondaryPane
 
 /*
  * QuantumOS — QUARK Assistant View. Full-screen phosphor surface: a large central reactive presence
@@ -313,7 +316,40 @@ class QuarkAssistantActivity : ComponentActivity() {
                      * A no-op unless the fold is actually SEPARATING, so a fully-open Fold 6 (which
                      * still reports a hinge) and every non-folding device are untouched.
                      */
-                    QuarkProjection(modifier = Modifier.fillMaxSize().avoidHinge(fold))
+                    /*
+                     * TWO-PANE REFLOW (Director's next build, chosen several rounds ago and
+                     * deferred so hinge awareness could be tested on its own).
+                     *
+                     * QUARK is the flagship case because she is the surface the single-pane layout
+                     * costs the most: the conversation is drawn OVER her and held clear of her face
+                     * by PRESENCE_HEADROOM, a 300dp spacer that exists only because there is nowhere
+                     * else for the text to go. On a wide surface there is somewhere else. She takes
+                     * one pane at full size, the conversation takes the other, and the spacer --
+                     * along with the scrim that kept text legible on top of her -- is simply not
+                     * needed, so neither is emitted.
+                     *
+                     * Everything about the compact layout is untouched: `paneSplit` returns SINGLE
+                     * for the cover screen and every phone, and this whole branch reduces to exactly
+                     * the code that passed on hardware.
+                     *
+                     * HOLSTERED COLLAPSES TO ONE PANE ON PURPOSE. Holstered there is no conversation
+                     * to give a pane to, and HOLSTER means "let me look at her" -- honouring that on
+                     * a wide screen by showing her in half of it would be answering a different
+                     * question than the Operator asked.
+                     */
+                    val split = rememberPaneSplit(fold)
+                    val dual = split.isDual && !holstered
+
+                    QuarkProjection(
+                        modifier = if (dual) {
+                            // The pane boundary already sits ON the crease, so hinge avoidance would
+                            // be a second opinion about the same fold -- and a wrong one, since it
+                            // would slide her out of the pane she was just given.
+                            Modifier.fillMaxSize().primaryPane(split)
+                        } else {
+                            Modifier.fillMaxSize().avoidHinge(fold)
+                        }
+                    )
 
                     // A scrim, because QUARK is bright and the conversation has to stay readable
                     // over her. Measured on the first build: the acquisition panel's body text sat
@@ -326,7 +362,11 @@ class QuarkAssistantActivity : ComponentActivity() {
                     // The scrim exists ONLY to keep the conversation legible over her. Holstered,
                     // there is nothing to keep legible and it would just be dimming her for no
                     // reason, so it goes too.
-                    if (!holstered) Box(
+                    //
+                    // Two-pane: the conversation is BESIDE her now, not on top of her, so there is
+                    // nothing to keep legible over her here either. The scrim is a fix for an
+                    // overlap that no longer exists.
+                    if (!holstered && !dual) Box(
                         Modifier
                             .fillMaxSize()
                             .background(
@@ -341,6 +381,12 @@ class QuarkAssistantActivity : ComponentActivity() {
                     Column(
                         Modifier
                             .fillMaxSize()
+                            // Confined to the secondary pane when there is one; a no-op otherwise.
+                            // Applied BEFORE the inset padding so the pane is carved out of the raw
+                            // surface and the system-bar insets are then taken off the pane -- the
+                            // other order would inset the window and then split the inset region,
+                            // which puts the boundary off the crease by the size of the status bar.
+                            .then(if (dual) Modifier.secondaryPane(split) else Modifier)
                             .padding(WindowInsetsPadding())
                             .padding(horizontal = 16.dp, vertical = 8.dp)
                     ) {
@@ -349,7 +395,9 @@ class QuarkAssistantActivity : ComponentActivity() {
                             GlyphLabel(
                                 Glyph.Back, "STOW", dimColor, font,
                                 fontSize = 12.sp, iconSize = 12.dp,
-                                modifier = Modifier.clickable { close() }.padding(4.dp),
+                                modifier = Modifier
+                                    .clickable { QuantumRuntime.playCue(SoundCue.UI_CLUNK); close() }
+                                    .padding(4.dp),
                             )
                             Spacer(Modifier.width(10.dp))
                             // Terse and mechanical, per the house voice. DEPLOY is the way back, so
@@ -377,7 +425,7 @@ class QuarkAssistantActivity : ComponentActivity() {
                                     trailing = true,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier
-                                        .clickable { quarkConfigOpen = !quarkConfigOpen }
+                                        .clickable { QuantumRuntime.playCue(SoundCue.UI_CLUNK); quarkConfigOpen = !quarkConfigOpen }
                                         .padding(4.dp),
                                 )
                             }
@@ -443,7 +491,13 @@ class QuarkAssistantActivity : ComponentActivity() {
                          */
                         val showingResources = !holstered &&
                             ((!brainLoaded && !killSwitchActive) || forceAcquisition)
-                        if (!holstered) {
+                        //
+                        // TWO-PANE: no headroom at all. The spacer is a workaround for a
+                        // single-pane layout -- it is buying clearance over QUARK by pushing the
+                        // conversation down the screen -- and beside her there is nothing to clear.
+                        // Keeping it would cost the pane its top third for no reason, which is the
+                        // exact opposite of "use the extra space".
+                        if (!holstered && !dual) {
                             Spacer(Modifier.height(if (showingResources) RESOURCES_HEADROOM else PRESENCE_HEADROOM))
                         }
 
@@ -1058,7 +1112,7 @@ private fun SlotAction(
     Box(
         modifier
             .border(BorderStroke(1.dp, if (enabled) tint else tint.copy(alpha = 0.4f)))
-            .clickable(enabled = enabled) { onClick() }
+            .clickable(enabled = enabled) { QuantumRuntime.playCue(SoundCue.UI_CLUNK); onClick() }
             .padding(vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {

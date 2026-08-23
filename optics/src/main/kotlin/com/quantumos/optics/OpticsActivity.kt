@@ -160,6 +160,16 @@ class OpticsActivity : ComponentActivity(), SensorEventListener {
                     title = "Optics",
                     themeColor = currentThemeColor,
                     onReturnHome = { finish() },
+                    /*
+                     * The Shell draws the shutter ABOVE its content, so it floats over anything the
+                     * module opens full-screen rather than being covered by it. Two such surfaces:
+                     *
+                     *  - the calibration panel, which is what the Director reported;
+                     *  - the chemical develop console, which is the same defect and is worse. A
+                     *    release collar sitting over a develop sequence does not merely obstruct it,
+                     *    it invites a capture in the middle of one.
+                     */
+                    showShutter = !showSettingsPanel && developingLog == null,
                     onShutterClick = {
                         playMechanicalShutterSound()
                         val imgCap = imageCaptureInstance

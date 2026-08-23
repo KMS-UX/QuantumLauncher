@@ -5,6 +5,23 @@
          APK; no own applicationId/launcher intent-filter; reached only via an internal Intent from
          the HOME instrument console's COMMS tile. -->
 
+    <!-- FIELD NET (BLE GATT). Declared by the module that uses them rather than by :app, so the
+         permission set travels with the feature. Note: XML comments cannot contain a double hyphen,
+         which has broken the manifest merger in this repo before.
+
+         BLUETOOTH_SCAN carries neverForLocation: the field net finds units, and it must not be
+         asking for location as a side effect. That flag is what keeps this off the location
+         permission entirely on API 31+. -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+    <!-- required=false: a unit with no BLE radio still runs every other part of COMMS, and the net
+         reports NO RADIO rather than the app refusing to install. -->
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+
     <application>
         <activity
             android:name="com.quantumos.comms.CommsActivity"

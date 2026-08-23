@@ -54,32 +54,53 @@ enum class AppGlyph {
  * Matching is on the PACKAGE, not the label: labels are localised and change, package ids do not.
  */
 private val PACKAGE_RULES: List<Pair<List<String>, AppGlyph>> = listOf(
-    listOf("incallui", "dialer", ".phone", "contacts.dialer") to AppGlyph.Calls,
+    listOf("incallui", "dialer", ".phone", "contacts.dialer", "tachyon", "skype", "zoom") to AppGlyph.Calls,
     listOf("contacts", "people") to AppGlyph.Contacts,
-    listOf("messaging", "messages", ".mms", ".sms", "whatsapp", "telegram", "signal", "messenger")
-        to AppGlyph.Messages,
+    listOf(
+        "messaging", "messages", ".mms", ".sms", "whatsapp", "telegram", "signal", "messenger",
+        // Regional and workplace messengers. This OS ships weather regions for Hong Kong, Macao,
+        // Japan and mainland China, so WeChat, LINE, QQ and KakaoTalk are ordinary apps on the unit,
+        // not long-tail cases -- and every one of them fell through to a phosphor-filtered icon.
+        // Matched on a DISTINCTIVE fragment, never a short common word: "naver.line" rather than
+        // "line", which is a substring of "online", "outline" and "airline".
+        "tencent.mm", "naver.line", "kakao.talk", "mobileqq", "rimet", "discord", "slack",
+        "microsoft.teams",
+    ) to AppGlyph.Messages,
+    // TikTok, and it MUST outrank the Music rule below: its package id
+    // (com.zhiliaoapp.musically) contains the substring "music", so without this it takes the music
+    // mark. Ordering in this list is load-bearing, not stylistic -- which is why the test asserts it.
+    listOf("musically", "tiktok") to AppGlyph.Video,
     listOf("gm", "mail", "outlook", "inbox") to AppGlyph.Mail,
     listOf("camera") to AppGlyph.Camera,
-    listOf("gallery", "photos", "album") to AppGlyph.Gallery,
-    listOf("soundrecorder", "recorder", "voicerecorder") to AppGlyph.Recorder,
-    listOf("music", "spotify", "audio") to AppGlyph.Music,
-    listOf("youtube", "video", "netflix", "player") to AppGlyph.Video,
-    listOf("notes", "keep", "memo") to AppGlyph.Notes,
+    listOf("gallery", "photos", "album", "gallery3d", "instagram") to AppGlyph.Gallery,
+    // "voicenote" is Samsung's actual recorder id (com.sec.android.app.voicenote) and matched
+    // NOTHING before -- the reachability test found it, not a reading of the list. It has to stay
+    // ahead of the Notes rule below, which is where a "…note…" package would otherwise land.
+    listOf("soundrecorder", "recorder", "voicerecorder", "voicenote") to AppGlyph.Recorder,
+    listOf("music", "spotify", "audio", "soundcloud", "kkbox") to AppGlyph.Music,
+    listOf("youtube", "video", "netflix", "player", "musically", "bilibili", "disney", "primevideo")
+        to AppGlyph.Video,
+    listOf("notes", "keep", "memo", "reminder", "evernote", "notion", "onenote") to AppGlyph.Notes,
     listOf("calendar") to AppGlyph.Calendar,
-    listOf("deskclock", "clock", "alarm", "timer") to AppGlyph.Clock,
+    listOf("deskclock", "clock", "alarm", "timer", "clockpackage") to AppGlyph.Clock,
     listOf("weather") to AppGlyph.Weather,
-    listOf("maps", "navigation", "waze") to AppGlyph.MapPin,
-    listOf("chrome", "browser", "firefox", "webview") to AppGlyph.Browser,
-    listOf("vending", "playstore", "store", "market") to AppGlyph.Store,
+    listOf("maps", "navigation", "waze", "ubercab", "citymapper", "grab") to AppGlyph.MapPin,
+    listOf("chrome", "browser", "firefox", "webview", "sbrowser", "edge", "emmx", "duckduckgo")
+        to AppGlyph.Browser,
+    listOf("vending", "playstore", "store", "market", "galaxystore", "samsungapps", "amazon") to AppGlyph.Store,
     listOf("calculator") to AppGlyph.Calculator,
     listOf("settings") to AppGlyph.Settings,
-    listOf("wallet", "pay", "bank") to AppGlyph.Wallet,
-    listOf("translate") to AppGlyph.Translate,
-    listOf("health", "fit", "samsunghealth") to AppGlyph.Health,
-    listOf("game", "play.games") to AppGlyph.Game,
-    listOf("news", "reader", "rss") to AppGlyph.News,
-    listOf("documentsui", "filemanager", "myfiles", "files") to AppGlyph.Files,
-    listOf("security", "antivirus", "vpn", "authenticator") to AppGlyph.Security,
+    // "pay" already catches alipay and samsungpay by substring; octopus is Hong Kong's transit and
+    // stored-value card and matches nothing else in this list.
+    listOf("wallet", "pay", "bank", "octopus", "hsbc", "revolut", "wise") to AppGlyph.Wallet,
+    listOf("translate", "papago") to AppGlyph.Translate,
+    listOf("health", "fit", "samsunghealth", "strava", "shealth") to AppGlyph.Health,
+    listOf("game", "play.games", "gamehome", "roblox", "minecraft") to AppGlyph.Game,
+    listOf("news", "reader", "rss", "reddit", "twitter", "feedly", "smartnews") to AppGlyph.News,
+    listOf("documentsui", "filemanager", "myfiles", "files", "apps.docs", "dropbox", "drive")
+        to AppGlyph.Files,
+    listOf("security", "antivirus", "vpn", "authenticator", "bitwarden", "lastpass", "1password", "onepassword")
+        to AppGlyph.Security,
 )
 
 /** The pack's mark for [packageName], or null when nothing matches and the real icon should be used. */

@@ -52,6 +52,19 @@ fun AppShell(
     title: String,
     themeColor: Color = Phosphor.GreenBright,
     onShutterClick: () -> Unit = {},
+    /**
+     * Whether the shutter release is present at all.
+     *
+     * The Shell draws the shutter AFTER its content, so it layers on top of everything the module
+     * puts on screen -- including the calibration panel, which is what the Operator was looking at
+     * when a release collar sat over it. Passing false does not fade or disable it: it is not
+     * emitted. A disabled control still occupies the eye and still says "you could press this", and
+     * the house rule is static at rest with zero idle cost, so the cheapest correct answer is also
+     * the right-looking one.
+     *
+     * Defaults true so nothing else that docks into this Shell has to think about it.
+     */
+    showShutter: Boolean = true,
     onReturnHome: () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit
 ) {
@@ -81,6 +94,10 @@ fun AppShell(
             }
 
             // Mechanical Shutter Button (Center-Bottom) -- Optics's own primary control.
+            //
+            // Stowed while a full-screen panel is up: this control is drawn above the content, so it
+            // floats over anything the module opens rather than being covered by it.
+            if (showShutter) {
             val interactionSource = remember { MutableInteractionSource() }
             val isPressed by interactionSource.collectIsPressedAsState()
             val buttonScale by animateFloatAsState(targetValue = if (isPressed) 0.88f else 1.0f)
@@ -163,6 +180,7 @@ fun AppShell(
                         center = center
                     )
                 }
+            }
             }
         }
     }
