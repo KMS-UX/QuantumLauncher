@@ -27,6 +27,10 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import android.net.Uri
+import com.quantumos.files.storage.ArchiveBackend
+import com.quantumos.files.storage.SafBackend
+import com.quantumos.files.storage.StorageBackend
 
 /*
  * FileExplorerViewModel -- ported from the standalone QuantumFiles repo's viewmodel of the same
@@ -107,8 +111,84 @@ class FileExplorerViewModel @JvmOverloads constructor(
     private val context = getApplication<Application>().applicationContext
     private val rootDirectory = File(context.filesDir, "QUANTUM")
 
+    /*
+     * Two storage roots (round 7, Director call).
+     *
+     * ARCHIVE is the original app-private corpus, unchanged -- FILES still OPENS on it, so first
+     * launch is exactly as it was and no permission is demanded before the module is useful.
+     * DEVICE is real storage through the Storage Access Framework, and only exists once the Operator
+     * has granted a tree.
+     *
+     * Everything below this point talks to a `StorageBackend` and never to `java.io.File` again.
+     * That is not tidiness: shared storage on Android 11+ is simply not reachable as a file path, so
+     * the two roots cannot share one implementation. See StorageBackend.kt.
+     */
+    private val prefs = context.getSharedPreferences("files_module", Context.MODE_PRIVATE)
+
+    private val archive = ArchiveBackend(rootDirectory)
+
+    private var safBackend: SafBackend = SafBackend(context, loadGrantedTree())
+
+    private val _deviceRootGranted = MutableStateFlow(safBackend.isAvailable)
+    val deviceRootGranted: StateFlow<Boolean> = _deviceRootGranted.asStateFlow()
+
+    private val _useDeviceRoot = MutableStateFlow(false)
+    val useDeviceRoot: StateFlow<Boolean> = _useDeviceRoot.asStateFlow()
+
+    private val backend: StorageBackend
+        get() = if (_useDeviceRoot.value && safBackend.isAvailable) safBackend else archive
+
+    val activeRootLabel: String get() = backend.label
+    val activeRootWritable: Boolean get() = backend.isWritable
+
+    private fun loadGrantedTree(): Uri? =
+        prefs.getString(KEY_TREE, null)?.let { runCatching { Uri.parse(it) }.getOrNull() }
+
+    /*
+     * Called after the system folder picker returns. The persistable permission grant is the whole
+     * point: without `takePersistableUriPermission` the tree is readable for this process only and
+     * FILES would forget the Operator's storage every cold start.
+     */
+    fun onDeviceTreeGranted(uri: Uri) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        prefs.edit().putString(KEY_TREE, uri.toString()).apply()
+        safBackend = SafBackend(context, uri)
+        _deviceRootGranted.value = safBackend.isAvailable
+        if (safBackend.isAvailable) {
+            _useDeviceRoot.value = true
+            _currentPath.value = backend.rootId()
+            selectedFile = null
+            loadFiles()
+            logTerminal("DEVICE ROOT MOUNTED" + if (!safBackend.isWritable) " (READ-ONLY)" else "")
+            triggerQuarkFeedback(QuarkChatState.HAPPY, "Device storage mounted, Operator.")
+        } else {
+            triggerQuarkFeedback(QuarkChatState.WARN, "That location could not be mounted.")
+        }
+    }
+
+    fun setUseDeviceRoot(useDevice: Boolean) {
+        if (useDevice && !safBackend.isAvailable) return
+        _useDeviceRoot.value = useDevice
+        _currentPath.value = backend.rootId()
+        selectedFile = null
+        fileContentText = ""
+        isEditingFile = false
+        loadFiles()
+    }
+
     private val _currentPath = MutableStateFlow("")
     val currentPath: StateFlow<String> = _currentPath.asStateFlow()
+
+    /** Breadcrumb for the header — the backend owns how a location is spelled. */
+    val displayPath: String get() = backend.displayPath(_currentPath.value)
+
+    /** Whether there is anywhere to go up TO. The backend owns the root containment rule. */
+    val canNavigateUp: Boolean get() = backend.parentOf(_currentPath.value) != null
 
     private val _files = MutableStateFlow<List<FileItem>>(emptyList())
     val files: StateFlow<List<FileItem>> = _files.asStateFlow()
@@ -236,113 +316,97 @@ class FileExplorerViewModel @JvmOverloads constructor(
     }
 
     fun navigateToDir(subPath: String) {
-        val targetDir = if (subPath.isEmpty()) rootDirectory else File(rootDirectory, subPath)
-        if (targetDir.exists() && targetDir.isDirectory) {
-            val relative = targetDir.canonicalPath.removePrefix(rootDirectory.canonicalPath)
-            _currentPath.value = relative.replace(File.separator, "/").ifEmpty { "" }
-            loadFiles()
-        }
+        // The id is the backend's own; SAF needs the way back recorded because a document URI
+        // carries no parent pointer.
+        val from = _currentPath.value
+        (backend as? SafBackend)?.rememberParent(subPath, from)
+        _currentPath.value = subPath
+        loadFiles()
     }
 
     fun navigateUp() {
-        if (_currentPath.value.isEmpty()) return
-        val currentFile = File(rootDirectory, _currentPath.value)
-        val parent = currentFile.parentFile
-        if (parent != null && parent.canonicalPath.startsWith(rootDirectory.canonicalPath)) {
-            val relative = parent.canonicalPath.removePrefix(rootDirectory.canonicalPath)
-            _currentPath.value = relative.replace(File.separator, "/").ifEmpty { "" }
-            loadFiles()
-        } else {
-            _currentPath.value = ""
-            loadFiles()
-        }
+        val parent = backend.parentOf(_currentPath.value) ?: return
+        _currentPath.value = parent
+        loadFiles()
     }
 
     private fun loadFiles() {
-        val currentDir = if (_currentPath.value.isEmpty()) rootDirectory else File(rootDirectory, _currentPath.value)
-        val list = currentDir.listFiles() ?: emptyArray()
-        val mapped = list.map { file ->
-            val permissions = if (file.isDirectory) "R-X" else "RW-"
-            val integrity = if (file.name.endsWith(".txt")) 98 else if (file.name.endsWith(".log")) 85 else 92
-            FileItem(
-                name = file.name,
-                path = file.canonicalPath.removePrefix(rootDirectory.canonicalPath),
-                isDirectory = file.isDirectory,
-                size = file.length(),
-                lastModified = file.lastModified(),
-                permissions = permissions,
-                integrity = integrity
-            )
-        }.sortedWith(compareBy({ !it.isDirectory }, { it.name }))
-        _files.value = mapped
+        _files.value = backend.list(_currentPath.value)
     }
 
     // --- File manipulation operations ---
     fun createDirectory(name: String): Boolean {
-        val currentDir = if (_currentPath.value.isEmpty()) rootDirectory else File(rootDirectory, _currentPath.value)
-        val newDir = File(currentDir, name)
-        return if (!newDir.exists()) {
-            val success = newDir.mkdir()
-            if (success) {
-                loadFiles()
-                logTerminal("CREATED DIR: $name")
-                triggerQuarkFeedback(QuarkChatState.HAPPY, "Created directory '$name' successfully.")
-            }
-            success
-        } else {
-            triggerQuarkFeedback(QuarkChatState.WARN, "Directory '$name' already exists.")
-            false
+        if (!backend.isWritable) {
+            triggerQuarkFeedback(QuarkChatState.WARN, "This root is read-only, Operator.")
+            return false
         }
+        val ok = backend.createDir(_currentPath.value, name)
+        if (ok) {
+            loadFiles()
+            logTerminal("CREATED DIR: $name")
+            triggerQuarkFeedback(QuarkChatState.HAPPY, "Created directory '$name' successfully.")
+        } else {
+            triggerQuarkFeedback(QuarkChatState.WARN, "Could not create '$name' — it may already exist.")
+        }
+        return ok
     }
 
     fun createNewFile(name: String, content: String): Boolean {
-        val currentDir = if (_currentPath.value.isEmpty()) rootDirectory else File(rootDirectory, _currentPath.value)
-        val newFile = File(currentDir, name)
-        return if (!newFile.exists()) {
-            newFile.writeText(content)
+        if (!backend.isWritable) {
+            triggerQuarkFeedback(QuarkChatState.WARN, "This root is read-only, Operator.")
+            return false
+        }
+        val ok = backend.createFile(_currentPath.value, name, content)
+        if (ok) {
             loadFiles()
             logTerminal("CREATED FILE: $name (${content.length} Bytes)")
             triggerQuarkFeedback(QuarkChatState.HAPPY, "Saved file '$name' into memory.")
-            true
         } else {
-            triggerQuarkFeedback(QuarkChatState.WARN, "File '$name' already exists.")
-            false
+            triggerQuarkFeedback(QuarkChatState.WARN, "Could not create '$name' — it may already exist.")
         }
+        return ok
     }
 
     fun saveFileEdits(fileItem: FileItem, content: String) {
-        val file = File(rootDirectory, fileItem.path)
-        if (file.exists() && !file.isDirectory) {
-            file.writeText(content)
+        if (!backend.isWritable) {
+            triggerQuarkFeedback(QuarkChatState.WARN, "This root is read-only, Operator.")
+            return
+        }
+        if (backend.writeText(fileItem.path, content)) {
             loadFiles()
             logTerminal("EDITED FILE: ${fileItem.name} (${content.length} Bytes)")
             triggerQuarkFeedback(QuarkChatState.HAPPY, "Updated sectors for '${fileItem.name}' file.")
+        } else {
+            triggerQuarkFeedback(QuarkChatState.WARN, "Write refused for '${fileItem.name}'.")
         }
     }
 
     fun deleteFileItem(fileItem: FileItem): Boolean {
-        val file = File(rootDirectory, fileItem.path)
-        return if (file.exists()) {
-            val deleted = file.deleteRecursively()
-            if (deleted) {
-                loadFiles()
-                if (selectedFile?.path == fileItem.path) {
-                    selectedFile = null
-                }
-                logTerminal("DELETED: ${fileItem.name}")
-                triggerQuarkFeedback(QuarkChatState.WARN, "Deleted object and purged sectors for '${fileItem.name}'.")
-            }
-            deleted
-        } else false
+        if (!backend.isWritable) {
+            triggerQuarkFeedback(QuarkChatState.WARN, "This root is read-only, Operator.")
+            return false
+        }
+        val deleted = backend.delete(fileItem.path)
+        if (deleted) {
+            loadFiles()
+            if (selectedFile?.path == fileItem.path) selectedFile = null
+            logTerminal("DELETED: ${fileItem.name}")
+            triggerQuarkFeedback(QuarkChatState.WARN, "Deleted object and purged sectors for '${fileItem.name}'.")
+        }
+        return deleted
     }
 
     fun openFile(fileItem: FileItem) {
-        val file = File(rootDirectory, fileItem.path)
-        if (file.exists() && !file.isDirectory) {
-            fileContentText = file.readText()
+        if (fileItem.isDirectory) return
+        val text = backend.readText(fileItem.path)
+        if (text != null) {
+            fileContentText = text
             selectedFile = fileItem
             isEditingFile = false
             triggerQuarkFeedback(QuarkChatState.IDLE, "Viewing file: ${fileItem.name}")
+        } else {
+            // Real storage holds things that are not text. Say so rather than showing mojibake.
+            triggerQuarkFeedback(QuarkChatState.WARN, "'${fileItem.name}' is not readable as text.")
         }
     }
 
@@ -491,11 +555,21 @@ class FileExplorerViewModel @JvmOverloads constructor(
                 }
                 "cd" -> {
                     if (args.isEmpty()) {
-                        navigateToDir("")
+                        navigateToDir(backend.rootId())
                     } else if (args[0] == "..") {
                         navigateUp()
                     } else {
-                        navigateToDir(args[0])
+                        // Resolve the NAME against the current directory rather than treating it as
+                        // a root-relative path. That is what makes `cd` work on the DEVICE root at
+                        // all (document URIs cannot be built by joining strings) -- and it fixes a
+                        // pre-existing archive bug where `cd sub` only ever worked from the root,
+                        // because the argument was resolved against the root every time.
+                        val childId = backend.childId(_currentPath.value, args[0])
+                        if (childId == null) {
+                            logTerminal("Error: no such directory.")
+                        } else {
+                            navigateToDir(childId)
+                        }
                     }
                 }
                 "cat" -> {
@@ -505,10 +579,17 @@ class FileExplorerViewModel @JvmOverloads constructor(
                         val name = args[0]
                         val fileItem = files.value.find { it.name.equals(name, true) }
                         if (fileItem != null && !fileItem.isDirectory) {
-                            val f = File(rootDirectory, fileItem.path)
-                            logTerminal("--- PRINTING: ${fileItem.name} ---")
-                            f.readLines().forEach { logTerminal(it) }
-                            logTerminal("---------------------------------")
+                            // Through the backend: on the DEVICE root there is no file path to
+                            // open, and `cat` must work on both roots or the terminal is only half
+                            // a terminal.
+                            val text = backend.readText(fileItem.path)
+                            if (text == null) {
+                                logTerminal("Error: not readable as text.")
+                            } else {
+                                logTerminal("--- PRINTING: ${fileItem.name} ---")
+                                text.lines().forEach { logTerminal(it) }
+                                logTerminal("---------------------------------")
+                            }
                         } else {
                             logTerminal("Error: File not found.")
                         }
@@ -564,10 +645,13 @@ class FileExplorerViewModel @JvmOverloads constructor(
                         val name = args[0]
                         val fileItem = files.value.find { it.name.equals(name, true) }
                         if (fileItem != null && !fileItem.isDirectory) {
-                            val f = File(rootDirectory, fileItem.path)
-                            val text = f.readText()
-                            logTerminal("DECRYPT COMMAND DETECTED. QUERYING AI ASSIST BRIDGE...")
-                            triggerDeepDecrypt(fileItem, text)
+                            val text = backend.readText(fileItem.path)
+                            if (text == null) {
+                                logTerminal("Error: not readable as text.")
+                            } else {
+                                logTerminal("DECRYPT COMMAND DETECTED. QUERYING AI ASSIST BRIDGE...")
+                                triggerDeepDecrypt(fileItem, text)
+                            }
                         } else {
                             logTerminal("Error: Document not found.")
                         }
@@ -674,4 +758,9 @@ class FileExplorerViewModel @JvmOverloads constructor(
             _quarkConversation.value = _quarkConversation.value + ChatMessage("QUARK", responseText, false)
         }
     }
+
+    private companion object {
+        const val KEY_TREE = "device_tree_uri"
+    }
+
 }

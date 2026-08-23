@@ -56,6 +56,11 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.core:core-ktx:1.15.0")
+
+    // Storage Access Framework wrapper, for the DEVICE storage root (round 7). Tiny and long-stable
+    // (1.0.1); the alternative is hand-rolling DocumentsContract cursor queries, which is the same
+    // work with more room to get tree-URI child resolution subtly wrong.
+    implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")

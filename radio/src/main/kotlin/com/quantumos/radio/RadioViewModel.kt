@@ -5,6 +5,26 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.quantumos.core.RadioCatalog
+import com.quantumos.core.RadioStation
+import com.quantumos.radio.stream.ReceptionState
+import com.quantumos.radio.stream.StreamPlayer
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
+import com.quantumos.core.RadioBand
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import androidx.core.content.ContextCompat
+import com.quantumos.core.WxState
+import com.quantumos.radio.stream.PinnedStations
+import com.quantumos.radio.stream.RadioDirectory
+import com.quantumos.radio.stream.WeatherClient
+import kotlinx.coroutines.launch
 
 /*
  * RadioViewModel -- ported from the standalone repo's com.example.radio.RadioViewModel (Core Apps
@@ -22,9 +42,10 @@ import kotlin.math.abs
  * (CLAUDE.md), not in composition.
  */
 
-enum class RadioBand {
-    FM, AM, WX
-}
+// RadioBand moved to :core (round 7). The station catalogue needs it and :core is where domain
+// types live per CLAUDE.md; two copies of the same three-value enum in two modules is the same
+// duplication this OS keeps having to undo. Imported above.
+
 
 data class RadioPreset(
     val frequency: String,
@@ -33,7 +54,9 @@ data class RadioPreset(
     val isEncrypted: Boolean = false
 )
 
-class RadioViewModel : ViewModel() {
+class RadioViewModel(app: Application) : AndroidViewModel(app) {
+
+
     // Current Band (FM, AM, WX)
     private val _currentBand = MutableStateFlow(RadioBand.FM)
     val currentBand: StateFlow<RadioBand> = _currentBand.asStateFlow()
@@ -45,10 +68,6 @@ class RadioViewModel : ViewModel() {
     // Mechanical Volume level (0 - 100)
     private val _volume = MutableStateFlow(65)
     val volume: StateFlow<Int> = _volume.asStateFlow()
-
-    // Reception Strength (0 - 100), computed dynamically based on tuning proximity to presets
-    private val _reception = MutableStateFlow(100)
-    val reception: StateFlow<Int> = _reception.asStateFlow()
 
     // Stealth Mode (dims screen, mutes audio, maintains color saturation)
     private val _stealthMode = MutableStateFlow(false)
@@ -76,8 +95,143 @@ class RadioViewModel : ViewModel() {
         RadioPreset("162.47", "WX-2 CHEM-WARN", "Tox-cloud vectors and chemical rain", false)
     )
 
-    init {
-        updateReception()
+    /*
+     * The receiver (round 7). RADIO previously had NO player of any kind -- no MediaPlayer, no
+     * stream, nothing. Reception was distance-to-a-hardcoded-preset, so the meter moved and the
+     * speaker never did.
+     *
+     * The player owns real connection state and this ViewModel simply reports it. Nothing here
+     * computes a plausible-looking signal any more.
+     */
+    private val player = StreamPlayer(app.applicationContext, viewModelScope)
+
+    val reception: StateFlow<ReceptionState> = player.state
+    val tunedStation: StateFlow<RadioStation?> = player.station
+
+    /*
+     * The Operator's own pinned stations, added to the bundled set.
+     *
+     * This is the answer to the bundled-list problem neither of us could solve by guessing at stream
+     * URLs: the offline set fills itself with stations that were confirmed PLAYING on this device.
+     */
+    private val pinStore = PinnedStations(app.applicationContext)
+    private val _pinned = MutableStateFlow(pinStore.load())
+    val pinned: StateFlow<List<RadioStation>> = _pinned.asStateFlow()
+
+    // ---- live directory ----
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _searchResults = MutableStateFlow<List<RadioStation>>(emptyList())
+    val searchResults: StateFlow<List<RadioStation>> = _searchResults.asStateFlow()
+
+    private val _searching = MutableStateFlow(false)
+    val searching: StateFlow<Boolean> = _searching.asStateFlow()
+
+    private val _searchNote = MutableStateFlow("")
+    val searchNote: StateFlow<String> = _searchNote.asStateFlow()
+
+    fun updateSearch(q: String) { _searchQuery.value = q }
+
+    /*
+     * A directory outage costs the Operator a SEARCH BOX, never a station: the bundled catalogue is
+     * always in the band lists and results only ever add to it. That is the Director's "fallback if
+     * the live directory goes down", implemented as a property of the layout rather than a catch.
+     */
+    fun runSearch() {
+        val q = _searchQuery.value.trim()
+        if (q.isBlank() || _searching.value) return
+        viewModelScope.launch {
+            _searching.value = true
+            _searchNote.value = ""
+            val results = RadioDirectory.search(q)
+            _searchResults.value = results
+            _searchNote.value = when {
+                results.isEmpty() -> "NO MATCH — OR DIRECTORY UNREACHABLE. BUNDLED SET STILL AVAILABLE."
+                else -> "${results.size} TRANSMITTERS FOUND"
+            }
+            _searching.value = false
+        }
+    }
+
+    fun pin(station: RadioStation) {
+        _pinned.value = pinStore.pin(station.copy(band = _currentBand.value))
+    }
+
+    fun unpin(id: String) { _pinned.value = pinStore.unpin(id) }
+
+    fun isPinned(id: String): Boolean = _pinned.value.any { it.id == id }
+
+    // ---- WX ----
+    private val _wx = MutableStateFlow(WxState())
+    val wx: StateFlow<WxState> = _wx.asStateFlow()
+
+    /*
+     * Real weather for the Operator's real position, replacing the invented `WX-1 ATMO-ALERT`
+     * readings.
+     *
+     * Uses LAST-KNOWN position rather than starting a fresh fix: RADIO is not a navigation module
+     * and should not hold the GPS awake, and a weather reading does not need metre accuracy. If no
+     * fix exists the band says so instead of quietly showing weather for nowhere.
+     */
+    fun refreshWx() {
+        if (_wx.value.loading) return
+        viewModelScope.launch {
+            _wx.value = _wx.value.copy(loading = true, error = null)
+            val pos = lastKnownPosition()
+            if (pos == null) {
+                _wx.value = WxState(error = "NO POSITION FIX — OPEN MAPS ONCE TO ACQUIRE ONE")
+                return@launch
+            }
+            _wx.value = WeatherClient.load(pos.first, pos.second)
+        }
+    }
+
+    private fun lastKnownPosition(): Pair<Double, Double>? {
+        val ctx = getApplication<Application>().applicationContext
+        val granted = ContextCompat.checkSelfPermission(
+            ctx, android.Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return null
+        val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        return runCatching {
+            lm.getProviders(true)
+                .mapNotNull { lm.getLastKnownLocation(it) }
+                .maxByOrNull { it.time }
+                ?.let { it.latitude to it.longitude }
+        }.getOrNull()
+    }
+
+    /** Stations available on the current band, bundled plus pinned. */
+    val stations: StateFlow<List<RadioStation>> = combine(_currentBand, _pinned) { band, extra ->
+        RadioCatalog.forBand(band, extra)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, RadioCatalog.forBand(RadioBand.FM))
+
+    /** Tune to a station and actually open its stream. */
+    fun tuneTo(station: RadioStation) {
+        _frequency.value = station.dial
+        player.setVolume(_volume.value)
+        player.tune(station)
+    }
+
+    /** Silence the receiver without forgetting the station. */
+    fun stopPlayback() = player.stop()
+
+    /**
+     * Nearest station to the current dial position on this band, or null if the band is empty.
+     * This is what makes the dial mean something: turning it selects a real transmitter.
+     */
+    fun nearestStation(): RadioStation? {
+        val current = _frequency.value.toDoubleOrNull() ?: return null
+        return stations.value
+            .filter { it.playable }
+            .minByOrNull { kotlin.math.abs((it.dial.toDoubleOrNull() ?: return@minByOrNull Double.MAX_VALUE) - current) }
+    }
+
+    override fun onCleared() {
+        // A leaked MediaPlayer keeps audio focus and goes on playing after the module is gone.
+        player.release()
+        super.onCleared()
     }
 
     fun selectBand(band: RadioBand) {
@@ -89,52 +243,28 @@ class RadioViewModel : ViewModel() {
             RadioBand.WX -> "162.40"
         }
         _frequency.value = defaultFreq
-        updateReception()
     }
 
     fun tuneFrequency(newFreq: String) {
         _frequency.value = newFreq
-        updateReception()
     }
 
     fun setVolume(vol: Int) {
         _volume.value = vol.coerceIn(0, 100)
+        // The volume control was previously a number on screen and nothing else.
+        player.setVolume(_volume.value)
     }
 
     fun toggleStealthMode() {
         _stealthMode.value = !_stealthMode.value
     }
 
-    /**
-     * Compute reception strength dynamically. Shows 100% near presets, falling off
-     * toward white static noise as the user tunes away from clear carriers.
+    /*
+     * The old `updateReception()` lived here: it measured the dial's distance to the nearest
+     * hardcoded preset and turned that into a percentage. It is deleted rather than kept alongside
+     * the real thing -- a meter that reports geometry while the audio reports the network would be
+     * two answers to one question, and the wrong one was the confident-looking one.
+     *
+     * Reception is now `player.state`, which is the receiver's own account of itself.
      */
-    private fun updateReception() {
-        val current = _frequency.value.toDoubleOrNull() ?: return
-        val presets = when (_currentBand.value) {
-            RadioBand.FM -> fmPresets
-            RadioBand.AM -> amPresets
-            RadioBand.WX -> wxPresets
-        }
-
-        // Find distance to closest station in current band
-        var minDiff = Double.MAX_VALUE
-        for (preset in presets) {
-            val pf = preset.frequency.toDoubleOrNull() ?: continue
-            val diff = abs(current - pf)
-            if (diff < minDiff) {
-                minDiff = diff
-            }
-        }
-
-        // Define sensitivity range depending on the band spacing
-        val falloffRange = when (_currentBand.value) {
-            RadioBand.FM -> 1.5   // MHz Range
-            RadioBand.AM -> 120.0  // kHz Range
-            RadioBand.WX -> 0.15  // MHz Range
-        }
-
-        val quality = (100.0 * (1.0 - (minDiff / falloffRange))).coerceIn(0.0, 100.0)
-        _reception.value = quality.toInt()
-    }
 }

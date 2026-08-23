@@ -24,6 +24,7 @@ import com.quantumos.appshell.Fonts
 import com.quantumos.appshell.Phosphor
 import com.quantumos.comms.CommsViewModel
 import com.quantumos.core.PhosphorHue
+import androidx.compose.runtime.LaunchedEffect
 
 private enum class CommsTab { CHANNELS, CIPHER, LOG }
 
@@ -83,7 +84,18 @@ fun CommsScreen(
         when (tab) {
             CommsTab.CHANNELS -> ChannelsScreen(viewModel = viewModel, state = state, bright = bright, dim = dim)
             CommsTab.CIPHER -> CipherScreen(viewModel = viewModel, state = state, bright = bright, dim = dim)
-            CommsTab.LOG -> LogScreen(state = state, bright = bright, dim = dim)
+            CommsTab.LOG -> {
+                val satState by viewModel.satState.collectAsState()
+                // Predict from cached elements the first time the tab is opened, so an Operator who
+                // acquired earlier sees passes immediately rather than an empty panel.
+                LaunchedEffect(Unit) { viewModel.predictNow() }
+                LogScreen(
+                    state = state, bright = bright, dim = dim,
+                    satState = satState,
+                    onAcquireElements = { viewModel.acquireElements() },
+                    onPredict = { viewModel.predictNow() },
+                )
+            }
         }
     }
 }

@@ -22,27 +22,35 @@ import com.quantumos.appshell.Fonts
 import com.quantumos.appshell.Phosphor
 import com.quantumos.comms.CommsUiState
 import com.quantumos.comms.LogType
+import com.quantumos.comms.satellite.TrackerState
 
 /*
- * Satellite links (a static seeded snapshot, not a ticking fake-telemetry loop -- Core Apps
- * Fix-Pass zero-idle-redraw fix) + the system event log.
+ * Real satellite passes + the system event log.
+ *
+ * ROUND 8. This panel used to list `QSAT-ALPHA / BETA / GAMMA` with invented statuses and made-up
+ * dB figures -- a static seeded snapshot dressed as telemetry. It now shows genuine overhead passes
+ * for the ISS and the NOAA/Meteor weather birds, computed from real orbital elements and the
+ * Operator's own position, and it says plainly when it cannot compute them.
  */
 @Composable
-fun LogScreen(state: CommsUiState, bright: Color, dim: Color) {
+fun LogScreen(
+    state: CommsUiState,
+    bright: Color,
+    dim: Color,
+    satState: TrackerState = TrackerState.Idle,
+    onAcquireElements: () -> Unit = {},
+    onPredict: () -> Unit = {},
+) {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Text("SATELLITE LINKS", color = dim, fontFamily = Fonts.ChakraPetch, fontSize = 11.sp)
-        Spacer(Modifier.height(6.dp))
-        state.satellites.forEach { sat ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                Text(sat.name, color = bright, fontFamily = Fonts.ChakraPetch, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                Text(sat.status, color = dim, fontFamily = Fonts.ChakraPetch, fontSize = 11.sp)
-                Spacer(Modifier.width(12.dp))
-                Text("${sat.connectionDb}dB", color = dim, fontFamily = Fonts.ChakraPetch, fontSize = 11.sp)
-            }
-        }
+        SatelliteSection(
+            state = satState,
+            bright = bright,
+            dim = dim,
+            onAcquire = onAcquireElements,
+            onPredict = onPredict,
+        )
 
-        Box(Modifier.fillMaxWidth().height(1.dp).background(dim.copy(alpha = 0.3f)).padding(vertical = 10.dp))
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(12.dp))
 
         Text("EVENT LOG", color = dim, fontFamily = Fonts.ChakraPetch, fontSize = 11.sp)
         Spacer(Modifier.height(6.dp))

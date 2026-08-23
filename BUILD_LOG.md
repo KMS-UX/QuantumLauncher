@@ -11,7 +11,352 @@ block at the end of every session.
 ---
 
 ## ▶ RESUME HERE
-**Current milestone:** Fold 6 round 4 — four Director items from the round-3 sideload (CAM's mode
+**Current milestone:** core modules made real — **CONFIRMED ON THE FOLD 6, whole set.** Round 9
+completed the features (live directory + pinning, WX band, real satellite passes) and the Director
+sideloaded and tested everything: streaming through the portal chain, directory + pinning, WX, the
+cipher workspace, satellite passes, FILES on real storage, QUARK's resources screen, CAM's ∞ tiles on
+BOTH scales, and QUARK plus the dialogs half-folded on the hinge. All working and reading right.
+
+`test` + `assembleDebug` green; **182 unit tests, 0 failures** (157 → 182: +14 orbital, +11 weather).
+Nothing committed — the Director commits personally.
+
+**No module in the OS now has invented content.** Next session's plan and the open items are in
+`art/quark-avatar/PRODUCTION_LOG.md` → Phase 32 + RESUME HERE.
+
+> ### COMMS — real satellite passes, replacing QSAT-ALPHA/BETA/GAMMA
+> New `:core/Orbital.kt`: TLE parsing, **SGP4 (near-Earth)**, GMST, oblate-Earth topocentric look
+> angles, and pass prediction. `:comms/satellite/SatelliteTracker.kt` handles acquisition and policy.
+> * **Scope stated honestly in the code:** this is the near-Earth branch only (period < 225 min),
+>   which covers the ISS and every NOAA/Meteor bird — the whole tracked set. Deep-space objects are
+>   **refused** by `Sgp4.propagate` rather than answered wrongly. A geostationary TLE returns null.
+> * **Tested by PHYSICS, not by trusting the arithmetic.** SGP4 fails silently when wrong: it returns
+>   a plausible vector and a pass time twenty minutes out looks exactly like a correct one. So the
+>   tests assert ISS altitude stays in 350–480 km across a full revolution, period 92–93.5 min, speed
+>   7–8.2 km/s, the orbit closes within 600 km, position is continuous, and NOAA lands in its own
+>   700–950 km band. A transcription error in any of the ~40 constants trips one of these.
+> * **One test caught my own bad assertion**, not a code fault: I asserted range 300–3000 km
+>   unconditionally and it failed at 11,502 km — which is correct geometry for a satellite on the far
+>   side of the planet. Bound each case to its own physics: the visible-pass bound now applies only
+>   above the horizon.
+> * **The staleness refusal** (Director's call): past 7 days it shows `ELEMENTS n DAYS OLD` and
+>   **refuses to predict**, because TLE error grows roughly linearly with age and a drifted pass time
+>   still reads as a time to be somewhere. Same rule as QUARK's `MODEL: NOT IMPORTED`.
+>
+> ### RADIO — live directory, pinning, and the WX band
+> * **Directory** (Radio Browser, key-free). The Director's "fall back to the bundled list if the
+>   live one goes down" is implemented as a **property of the layout, not an error path**: the
+>   bundled catalogue is always in the band lists and a search only ever ADDS to them, so an outage
+>   costs a search box and never a working station.
+> * **PIN** is the real answer to the bundled-list problem neither of us could solve by guessing at
+>   URLs: the offline set fills itself with stations confirmed *playing on this device*.
+> * **WX**: real forecast for the Operator's position (Open-Meteo, no key) — temperature, feels-like,
+>   humidity, wind with a compass point, pressure, precipitation, WMO condition in the house register.
+>   Uses **last-known** position rather than starting a fix; RADIO is not a navigation module and must
+>   not hold the GPS awake. No fix → says so instead of showing weather for nowhere.
+> * **The alert asymmetry is the design, not an afterthought.** Forecast is global; official alert
+>   feeds are not. Hong Kong is `OFFICIAL` (HKO open data). Japan is `BEST_EFFORT` and **no stable
+>   public feed is wired** — stated in the panel, not silently empty. Macao and mainland China are
+>   `NONE`. `WxState.alertsAreAuthoritative` exists precisely so that **"no warnings in force" and
+>   "we cannot see whether there are warnings" never render the same way** — the most dangerous
+>   possible misreport for a weather warning. HKO entries with `actionCode == CANCEL` are dropped, so
+>   a cancelled typhoon signal never shows as in force.
+> * Region classification is coarse bounding boxes, and **ordering is load-bearing**: HK and Macao sit
+>   inside the mainland box, so they are matched first or the one region with a real feed loses it.
+>   Pinned by tests.
+>
+> ### Build note
+> `radio/AndroidManifest.xml` broke the build with `MergeFailureException`: my comment edit contained
+> a `--`, which is illegal inside an XML comment. Worth remembering — the error names the file but
+> not the reason.
+
+## Round 8 (previous)
+**Milestone:** three defects from the sideload, all fixed. `test` + `assembleDebug` green; **157 unit tests, 0 failures**.
+
+> **Confirmed working on device this round:** CAM's ∞ tiles, ifeng / CCTV-1 / NHK FM streaming,
+> FILES folder + file creation, the QUARK weights migration (merged cleanly — no re-import needed),
+> and the hinge/adaptive rendering on the unfolded display.
+>
+> ### RADIO — SomaFM was silent, and the likeliest cause was never the playlist
+> The `.m3u` links parsed correctly. What almost certainly blocked them is what they RESOLVE TO:
+> SomaFM's playlists point at `http://ice*.somafm.com/…` mounts, and Android blocks cleartext
+> app-wide, so the stream was refused before it reached the network — **indistinguishable from a dead
+> station** from the outside. Three changes, and the ordering between them matters:
+> * **A `PORTAL` URL kind and an HTML resolver.** The Director's second list gives station PAGES
+>   (`https://somafm.com/deepspaceone/`) — what you get by copying the address bar. The player now
+>   walks **PORTAL → PLAYLIST → STREAM**, which removes the requirement that whoever supplies a
+>   station already knows how to dig a stream URL out of a page. A link scrape, not an HTML parse —
+>   pulling in a parser to find `href`s ending `.pls` would be a dependency for a regex's worth of work.
+> * **Link ordering is the fix, not a detail.** `.pls` before `.m3u`, and **anything containing
+>   `nossl` pushed LAST** — those are the deliberately-insecure variants, and preferring one would
+>   reintroduce the exact cleartext failure being fixed. Pinned by a test.
+> * **HTTPS-first with one fallback.** The resolved stream is upgraded to `https://` and tried first;
+>   on error it retries the original once. Upgrading outright would trade one invisible failure for
+>   another, since not every host serves TLS on the same path. `somafm.com` is added to the cleartext
+>   allowlist as the safety net that makes the fallback possible at all.
+> * RADIO NISEKO removed at the Director's request. `soma-specials` and `soma-metal` added.
+>
+> ### FILES — the DEVICE root could not be re-browsed or written to
+> One root cause for both halves of the report. `SafBackend` kept a `dirCache` populated only by
+> directories seen through an earlier `list()`, falling back to `DocumentFile.fromSingleUri`. **Both
+> halves were wrong:** the cache is empty after a cold start, so the root listed but nothing under it
+> could be reopened — exactly *"cannot reopen mount device to browse after the first run"*; and
+> `fromSingleUri` can neither enumerate children nor create them, which is why folder creation only
+> ever worked in the archive.
+> * Rebuilt on the move SAF actually provides: pull the document id out of the child URI and rebuild
+>   it **against the tree** with `buildDocumentUriUsingTree`. A tree-derived `DocumentFile` can
+>   enumerate and create; a single-document one cannot. No cache, no cold-start hole, any depth.
+> * **`[ REMOUNT ]` added.** Once a tree was granted the picker vanished, so FILES could never be
+>   pointed at a different folder — the Operator was stuck with their first choice.
+>
+> ### QUARK — `[ MANAGE RESOURCES ]` appeared to do nothing
+> Not a wiring fault; the panel was opening into no space. `PRESENCE_HEADROOM` is a flat **300dp**
+> spacer that keeps QUARK's face clear, and the resources screen is genuinely tall, so the panel was
+> squeezed into whatever was left. Headroom is **content-dependent** now: 300dp with the conversation
+> up, **96dp** with the resources panel up. That spacer exists to keep the CONVERSATION off her face
+> — while provisioning, the Operator is reading a form, not talking to her.
+
+## Round 7 (previous)
+**Milestone:** making the core modules real. Module-by-module audit done; **COMMS's cipher
+terminal is now a genuine tool**. `test` + `assembleDebug` green; **138 unit tests, 0 failures**
+(126 → 138: twelve new `FieldCipherTest` cases).
+
+> ### The audit — what was actually fiction
+> Checked all eight modules rather than assumed. **Already real, no work needed:** CAM (real CameraX
+> capture + film processing + Room-persisted spool log; the "simulated" path fires only when the
+> camera cannot bind), MAPS (real MapLibre + real GPS), AUDIO (real `MediaRecorder`/`MediaPlayer`,
+> and the waveform is genuine `maxAmplitude`), SIGNAL (real `TelephonyManager`/`WifiManager`),
+> CONFIG/STATUS/LOG, QUARK.
+> **Fiction:** COMMS entirely (fake channels, a literal `simulateIncomingTransmission()`, invented
+> `QSAT-*` satellites); RADIO entirely (fake presets, **no audio output at all**, "reception"
+> computed from proximity to a made-up preset); FILES functional-but-sandboxed (real I/O, real
+> terminal, rooted at app-private `filesDir/QUANTUM` on a prepopulated fictional corpus).
+>
+> **The constraint that shapes everything here: RADIO cannot be made a real FM receiver.** Android
+> exposes no public FM tuner API and the Fold 6 has no tuner. "Make RADIO real" necessarily means
+> changing *what it receives*, not repairing a tuner. Same for COMMS — there is no field network to
+> talk to. Director's calls: RADIO → real internet streams **plus a real WX band**; COMMS → satellite
+> passes + cipher tools + device-to-device messaging; FILES → real storage **alongside** the archive.
+>
+> ### New: `:core/FieldCipher.kt` — the OS's one cipher engine
+> COMMS's cipher terminal was the module's only screen doing real work, and it was still a prop:
+> **decode-only**, only for payloads carrying a `Cipher:`/`Morse:`/`Rot13:` tag, and the only things
+> to decode were **three hardcoded INTERCEPT strings the app shipped with**. An Operator could not
+> put their own text in and get anything out.
+> * Both directions, five formats, on whatever is typed. **AES-256-GCM** with PBKDF2 (120k
+>   iterations), per-message salt + IV packed into the payload so it is self-contained.
+> * **GCM rather than CBC deliberately**: it is authenticated, so a wrong passphrase or an altered
+>   payload fails *loudly* instead of quietly yielding garbage that looks like a decode. For a field
+>   tool that is the whole point — an Operator must never read tampered plaintext as genuine.
+> * **Auto-detect refuses to guess.** It will not try AES (which is base64 on the wire, so it would
+>   "succeed" into binary noise), and it will not offer ROT13 (any text is valid ROT13, so guessing
+>   it would mean auto-detect never fails). A printability guard rejects decodes that produce control
+>   characters. Both behaviours are pinned by tests.
+> * **It was the THIRD copy of these codecs** — `FieldDecoder` (SIGNAL) had a set, `CommsViewModel`
+>   had another, and encode would have made a fourth. `FieldDecoder` now delegates and COMMS's
+>   private copies are deleted; SIGNAL's 10 existing decoder tests still pass unchanged.
+> * **12 new tests**, covering round-trips, wrong-passphrase failure, tamper detection, non-repeating
+>   ciphertext, and the two auto-detect refusals.
+>
+> ### The cipher screen
+> Real workspace: DECODE/ENCODE, format row, passphrase field shown only where it means something.
+> **The screen's one hard rule is that BASE64 must never look like secrecy** — four of five formats
+> are encodings or toys and exactly one protects anything, so the secure format is marked and the
+> selected format states its own class (`ENCODING ONLY — READABLE BY ANYONE` vs `AUTHENTICATED
+> ENCRYPTION`). A field tool that lets an Operator believe a base64 payload is safe to transmit is
+> worse than one offering no cipher at all. On AUTO the result names the format that matched.
+>
+> ### FILES now reaches real storage
+> New `files/storage/StorageBackend.kt` — one interface, two roots. **ARCHIVE** is the original
+> app-private corpus, behaviour unchanged; **DEVICE** is real storage through the Storage Access
+> Framework. FILES still OPENS on ARCHIVE, so first launch is exactly as before and **no permission
+> is demanded before the module is useful** — mounting DEVICE is an explicit act.
+> * **Why an interface rather than just repointing the root:** shared storage on Android 11+ is not
+>   reachable as a `java.io.File` path at all. SAF is a different API surface — document URIs, not
+>   paths; a tree grant, not a filesystem root. The two roots genuinely need two implementations, and
+>   everything above the interface (explorer, terminal, editor, QUARK decrypt hand-off) is written
+>   once and works on both. `FileItem.path` is now the backend's opaque id — a relative path for
+>   ARCHIVE, a document URI for DEVICE — and nothing above the layer parses it.
+> * **`takePersistableUriPermission` is the load-bearing call.** Without it the grant lasts for the
+>   process only and FILES would forget the Operator's storage every cold start.
+> * **A pre-existing bug fixed on the way:** `cd <name>` resolved its argument against the ROOT every
+>   time, so it only ever worked from the top level. It resolves against the current directory now,
+>   via `backend.childId(...)` — which is also the only way `cd` can work on DEVICE, since document
+>   URIs cannot be built by joining strings.
+> * **Honest about what real storage does that a curated sandbox never did:** a read-only tree grant
+>   is reported and the write controls disable rather than failing silently; a file that is not text
+>   says so instead of rendering as mojibake; `size`/`lastModified` are shown as the provider gives
+>   them (some return 0) rather than invented.
+> * `androidx.documentfile:documentfile:1.0.1` added to `:files` — tiny, long-stable. The alternative
+>   is hand-rolled `DocumentsContract` cursor queries, i.e. the same work with more room to get
+>   tree-vs-document URI resolution subtly wrong.
+> * The header breadcrumb was hardcoded `/QUANTUM$path`; it asks the backend now, because that prefix
+>   would be an outright lie on the DEVICE root.
+>
+> ### RADIO now produces audio — the module's first sound of any kind
+> New `:core/RadioCatalog.kt` (station model, URL classification, playlist parsing — pure, 15 tests)
+> and `:radio/stream/StreamPlayer.kt` (the receiver). The Director supplied ten stations; **three had
+> problems that would have shown up as a dead dial**, and finding them was most of the work:
+> * **`.m3u` is not `.m3u8`.** One character apart, completely different things: `.m3u8` is HLS and
+>   the platform player handles it; **`.m3u` is a plain-text PLAYLIST that MediaPlayer cannot parse
+>   at all** — hand it one and you get an error, not audio. **All six SomaFM entries are `.m3u`**, so
+>   without resolution the most on-theme half of the dial would have been silent. They are fetched
+>   and parsed first, which is why RESOLVING is a visible reception state rather than hidden.
+> * **RADIO NISEKO's URL is a timetable API** (`/api/timetable/current/…`) — it returns programme
+>   JSON, not audio. Kept in the catalogue, flagged `URL IS A TIMETABLE API, NOT AN AUDIO STREAM`,
+>   and shown dimmed with that reason. **Needs the station's real stream URL from the Director.**
+> * **ifeng is `http://`**, which Android blocks app-wide as cleartext. A `network_security_config`
+>   opts in **that one host only** — a blanket `cleartextTrafficPermitted` would silently permit
+>   unencrypted traffic from QUARK's model transfers, NAV's tiles and everything else, which is a far
+>   larger change than "one radio station is http". The UI marks it `UNENCRYPTED LINK`.
+>
+> **Reception is real and deliberately discrete.** `ReceptionState` is the player's own connection
+> state — Off / Resolving / Connecting / Buffering / Live / Lost(reason) — with MediaPlayer's opaque
+> error integers translated into `NO ROUTE TO TRANSMITTER`, `CARRIER TIMED OUT`, `UNSUPPORTED
+> ENCODING`. The old smooth 0-100 quality number is **deleted rather than kept alongside**: it
+> measured dial-to-preset distance, so a meter reporting geometry while the audio reported the
+> network would be two answers to one question, and the confident-looking one was wrong. A field
+> instrument that reports "73% reception" on a digital stream is lying with more precision than the
+> truth has.
+>
+> Also: `RadioBand` moved to `:core` (two copies of one three-value enum), the volume control now
+> actually reaches the stream, the preset list shows the real catalogue with per-station state, and
+> `onCleared` releases the player — a leaked MediaPlayer keeps audio focus and plays on after the
+> module is gone.
+>
+> ### Still to do on this milestone, in order
+> 1. ~~FILES → real storage~~ **DONE, above.**
+> 2. **RADIO streaming DONE, above.** Remaining: the live station directory with automatic fallback
+>    to this bundled set, a PIN THIS STATION action, and then the WX band (forecast everywhere,
+>    Hong Kong Observatory warnings, Japan best-effort, explicit NO ALERT SOURCE elsewhere).
+> 3. **COMMS → satellite passes.** Real TLE data + GPS fix. Needs a TLE source and an offline-cache
+>    policy.
+> 4. **COMMS → device-to-device messaging.** Largest; needs a second unit to test at all.
+
+## Fold 6 round 6 (previous)
+**Milestone:** hinge awareness. `androidx.window` added and
+`FoldingFeature` wired in, plus the recurring Windows build lock finally diagnosed. `test` +
+`assembleDebug` green; **126 unit tests, 0 failures**. **Not yet on-device-verified.**
+
+> **Hinge awareness — the first new dependency in several rounds, taken deliberately after the
+> adaptive chrome passed on hardware.** `androidx.window:window:1.3.0` on `:app-shell` — the stable
+> line matching this pinned toolchain (AGP 8.7.2 / compileSdk 35 / Kotlin 2.4), needing no other
+> version to move. Resolution verified against `debugCompileClasspath` **before** any code was
+> written on top of it. APK size unchanged at 261.5 MB.
+>
+> **Why this could not have been done by measuring, which is why it waited.** Every adaptive pass so
+> far answered *how big is the viewport*; none answered *is there a crease down the middle of it*.
+> Phase 26 (C2) fixed the avatar's framing overflow; round 4's `ChromeMetrics` scales type and
+> padding off measured width. Both correct, neither helps: a hinge is a **position**, and only the
+> platform knows where it is.
+>
+> **New `:app-shell/FoldPosture.kt`:**
+> * `FoldPosture` (FLAT / BOOK / TABLETOP), `HingeBounds` in dp, `FoldState`, and
+>   `rememberFoldState()`. Postures, not raw features — call sites do not read
+>   `FoldingFeature.State`/`Orientation` and form their own opinion, which is exactly how nine
+>   modules once ended up with nine opinions about the phosphor hue.
+> * **`isSeparating` is the question, not "is it folded".** A fully-open Fold 6 still reports a
+>   hinge; laying content out around it there would carve up a display the Operator sees as one
+>   screen. The platform's own `isSeparating` is used rather than re-derived.
+> * **Degrades to FLAT always** — phone, tablet, hinge-less emulator, or a throwing tracker. Same
+>   discipline as the AGSL shader's non-shader fallback: a new capability must never be load-bearing
+>   for the ordinary case.
+> * **Lifecycle-scoped** under `repeatOnLifecycle(STARTED)`, so a backgrounded module is not kept
+>   awake and there is zero idle cost when nothing is folding.
+> * `Modifier.avoidHinge(fold)` slides content into the **larger pane** rather than narrowing it, and
+>   is a literal no-op (`return this`) when the fold is not separating. It computes its offset from
+>   the *un-offset* position, so it converges in one pass instead of oscillating.
+>
+> **Applied at two places, both centred content:**
+> * **QUARK** — the recorded defect since Phase 26. She is a fixed-aspect projection plate, so moving
+>   her keeps her at full size while narrowing her pane would scale her down; the housing she
+>   projects from is already asymmetric by design.
+> * **`QuantumDialog`** — every modal in the OS gets it from one place. A centred dialog is precisely
+>   what lands on the crease, and there is no version of "read this and answer" that works with a
+>   fold running through it.
+>
+> **The recurring Windows build lock is diagnosed, not worked around.** `FileSystemException …
+> classes.jar` had been hit four times across two rounds, each needing `gradlew --stop` plus a manual
+> delete. **Cause: `gradlew --stop` stops the GRADLE daemon; Kotlin compiles in a separate
+> `KotlinCompileDaemon` JVM it does not touch, and that was the process holding the output jars.**
+> Confirmed by enumerating `Win32_Process` command lines — a `KOTLIN-DAEMON` was alive after every
+> `--stop`. `org.gradle.vfs.watch=false` (round 4) only reduced the frequency because the
+> file-watcher was never the cause. Fixed with `kotlin.compiler.execution.strategy=in-process`, which
+> removes the second JVM entirely; heap raised 2048m → 3072m to pay for it (still comfortable on a
+> 7 GB GitHub Actions runner). **Verified with three consecutive forced-recompile builds: no lock,
+> and no `KotlinCompileDaemon` process spawned.**
+>
+> **QUARK's voice folded into the weights screen — one resources menu (Director call).** The screen
+> is `QUARK RESOURCES` now, with `// MIND — WEIGHT SETS` and `// VOICE — SPEECH MODEL`. A speech
+> model and a weight set are the same KIND of object — a large file the Operator has to supply before
+> she is fully herself — and they were in two different places only because they were built in
+> different phases. Someone asking "what does she still need" had to look twice.
+> * **The split is provisioning vs live state**, and that is what makes each surface do one job. The
+>   settings panel keeps what you GLANCE at — speech on/off, engine diagnostic, identity, fallback —
+>   and lost `MANAGE WEIGHTS` and `IMPORT VOICE MODEL`, which were two entrances to the same task in
+>   two different groups. One `[ MANAGE RESOURCES ]` at the bottom now, where it reads as "if
+>   something above is missing, go here".
+> * **The voice row states the silent-fallback trap outright.** Selecting QUARK-H2 without the model
+>   does not error — she quietly speaks in the placeholder voice, which is exactly the defect the
+>   first hardware pass hit and could not diagnose from outside. The row now says so in `--warn`, and
+>   the settings panel's IDENTITY reads `QUARK-H2 (FALLING BACK)` rather than claiming a voice she is
+>   not using.
+>
+> **Director actions (Fold 6):** half-fold the inner display and check (1) QUARK clears the crease in
+> book posture and still reads as centred-enough in her housing, (2) a FILES dialog (NEW SECTOR /
+> PURGE) clears it too, and (3) nothing moved on the cover screen or fully-open inner display, where
+> all of this must be inert.
+
+## Fold 6 round 5 (previous)
+**Milestone:** sideload passed. The Director confirms the adaptive pass
+reads well on the inner display, and everything from round 4 except two minor items is accepted. Both
+fixed below. `test` + `assembleDebug` green; **126 unit tests, 0 failures**.
+
+> **The ∞ tile was still short — and round 4's fix is exactly why it only LOOKED fixed.**
+> Round 4 gave the far SUBJECT DIST tile a `labelGlyph` so it would "occupy the row the number
+> occupies on every other tile". Right intent, never enforced: the tiles are wrap-content Boxes in a
+> `weight(1f)` Row with **no shared height**, so each sizes to its own content — and a drawn 10dp
+> mark is shorter than a 7.5sp text **line box**, which carries the font's ascent and descent on top
+> of the glyph. The two-element rhythm was there; the height was not.
+> * The value row is a real slot now: an **invisible sizer** (a blank line in the exact style a
+>   number uses, so the slot tracks the Operator's font scale instead of a hardcoded dp) plus
+>   `heightIn(min = 12.dp)`, which is above the 10dp mark so the glyph can never drive the height.
+>   Both branches resolve to `max(line height, 12dp)` — identical **by construction**, not eyeballed
+>   at one font scale on one device.
+> * **The same bug existed in reverse one row up, and was not reported.** The RANGEFINDER scale's ∞
+>   tile passed its mark as the TOP glyph with an empty label and took a different early-return
+>   branch with no value row at all — so there the ∞ tile was **taller** than its siblings. The mark
+>   moved into the value slot (on that scale it *is* the reading, the way "2.0m" is on its
+>   neighbours) and the early-return branch is gone. One shape for every tile on both scales.
+>
+> **QUARK weights path — the directory was RIGHT, the rendering was wrong, and the real problem was
+> neither.** Reported as pointing to `/storage/emulated/0/…/com.quantumos.shell/files/`. That is not
+> the wrong place: `/sdcard` is a **symlink** to `/storage/emulated/0`, so it is literally the same
+> directory, and `getExternalFilesDir().absolutePath` simply returns the resolved mount form. Three
+> changes, only one of which is cosmetic:
+> * **Display form.** Shown as `/sdcard/…` now — half the length, and what you actually type into an
+>   adb command. Rendering only; the code still opens the resolved path, so this can never point
+>   somewhere the import does not read.
+> * **The part that actually mattered.** On Android 11+ an app's own `Android/data/<pkg>/` directory
+>   is **not browsable from an on-device file manager** — scoped storage hides it. So that path is
+>   reachable over adb from a computer and from nowhere else; an Operator holding only the phone can
+>   read it, type it correctly, and still never get there. The panel now labels it
+>   `SIDE-LOAD PATH (ADB ONLY)` and states plainly that PICK FILE is the on-device route (system
+>   document picker, no permission on API 33+, reads from Downloads or anywhere).
+> * **A latent null hole, fixed while in there.** `getExternalFilesDir()` returns null when external
+>   storage is unmounted, and `File(null, name)` does not fail — it quietly yields a bare RELATIVE
+>   path. The error would have told the Operator to push their model to `gemma-4-e2b-it.litertlm`
+>   with no directory at all, which is worse than an error because it reads as an instruction.
+>
+> **Also now surfaced:** the drop directory and each slot's exact required filename are printed in the
+> panel. Previously the only way to discover where IMPORT looks was to tap it on an empty slot and
+> read the failure — no good for a path that has to be typed on another machine.
+>
+> **Confirmed working on the Fold 6 this round:** the adaptive chrome on the inner display, the CAM
+> dial behind the console, MAP's header, RADIO's atom, the QUARK entrance on the Vitality shade, and
+> the whole house-control sweep across OPTICS/FILES/AUDIO/SIGNAL.
+
+## Fold 6 round 4 (previous)
+**Milestone:** four Director items from the round-3 sideload (CAM's mode
 dial, MAP's cramped header, RADIO's mismatched atom, a second entrance to QUARK), then the QUARK
 weights rework, then a repo-wide house-control sweep across OPTICS/FILES/AUDIO/SIGNAL. `test` +
 `assembleDebug` green; **126 unit tests, 0 failures**. Debug APK at

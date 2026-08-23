@@ -46,13 +46,16 @@ import androidx.compose.ui.unit.sp
 import com.quantumos.appshell.Fonts
 import com.quantumos.appshell.Glyph
 import com.quantumos.appshell.QuantumIcon
-import com.quantumos.radio.RadioBand
+import com.quantumos.core.RadioBand
 import com.quantumos.radio.RadioPreset
 import com.quantumos.radio.RadioViewModel
 import kotlinx.coroutines.delay
 import java.util.Locale
 import com.quantumos.appshell.GlyphLabel
 import com.quantumos.appshell.SteppedSlider
+import androidx.compose.runtime.collectAsState
+import com.quantumos.appshell.Phosphor
+import com.quantumos.core.StreamUrlKind
 
 /*
  * RADIO's field-tool controls -- ported from the standalone app's MechanicalTuningDial,
@@ -483,11 +486,14 @@ fun PresetListColumn(
     color: Color,
     modifier: Modifier = Modifier
 ) {
-    val presets = when (band) {
-        RadioBand.FM -> viewModel.fmPresets
-        RadioBand.AM -> viewModel.amPresets
-        RadioBand.WX -> viewModel.wxPresets
-    }
+    /*
+     * Real stations (round 7). These were `viewModel.fmPresets` / `amPresets` / `wxPresets` --
+     * invented callsigns with lore blurbs and nothing behind them. They are the Director's own
+     * supplied list now, and tapping one opens its stream instead of moving a number.
+     */
+    val stations by viewModel.stations.collectAsState()
+    val tuned by viewModel.tunedStation.collectAsState()
+    val reception by viewModel.reception.collectAsState()
 
     Column(
         modifier = modifier
@@ -510,17 +516,23 @@ fun PresetListColumn(
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            items(presets) { preset: RadioPreset ->
-                val isSelected = currentFreq == preset.frequency
+            items(stations) { station ->
+                val isSelected = tuned?.id == station.id
+                // An entry the catalogue knows cannot play is shown dimmed with its reason, not
+                // hidden: the Operator supplied these URLs and is owed an explanation, not a
+                // disappearance.
+                val live = station.playable
+                val edge = when {
+                    isSelected && reception.isFault -> Phosphor.Warn
+                    isSelected -> color
+                    !live -> color.copy(alpha = 0.10f)
+                    else -> color.copy(alpha = 0.15f)
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { viewModel.tuneFrequency(preset.frequency) }
-                        .border(
-                            1.dp,
-                            if (isSelected) color else color.copy(alpha = 0.15f),
-                            CutCornerShape(2.dp)
-                        )
+                        .clickable(enabled = live) { viewModel.tuneTo(station) }
+                        .border(1.dp, edge, CutCornerShape(2.dp))
                         .background(if (isSelected) color.copy(alpha = 0.12f) else Color.Transparent)
                         .padding(8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -528,30 +540,49 @@ fun PresetListColumn(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = preset.name,
-                            color = color,
+                            text = station.name,
+                            color = if (live) color else color.copy(alpha = 0.45f),
                             fontFamily = Fonts.ChakraPetch,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp
                         )
                         Text(
-                            text = preset.description,
-                            color = color.copy(alpha = 0.5f),
+                            text = station.unavailableReason ?: station.description,
+                            color = if (live) color.copy(alpha = 0.5f) else Phosphor.Warn,
                             fontFamily = Fonts.ChakraPetch,
                             fontSize = 10.sp
                         )
+                        // Only shown where it is true. An Operator transmitting nothing still
+                        // deserves to know which links are unencrypted.
+                        if (station.isCleartext) {
+                            Text(
+                                text = "UNENCRYPTED LINK",
+                                color = Phosphor.Warn.copy(alpha = 0.8f),
+                                fontFamily = Fonts.ChakraPetch,
+                                fontSize = 8.sp
+                            )
+                        }
+                        if (isSelected) {
+                            Text(
+                                text = reception.label,
+                                color = if (reception.isFault) Phosphor.Warn else color,
+                                fontFamily = Fonts.ChakraPetch,
+                                fontSize = 9.sp
+                            )
+                        }
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (preset.isEncrypted) {
-                            // Fix: standalone app hardcoded amber (#FFB000) here regardless of the
-                            // active hue. Uses the active phosphor `color` instead -- one token source.
-                            QuantumIcon(Glyph.Lock, tint = color, size = 12.dp)
+                        // The lock mark was `preset.isEncrypted` -- a lore flag on an invented
+                        // station. It now marks a station whose stream needs resolving through a
+                        // playlist before it can be opened, which is a real property of the URL.
+                        if (station.kind == StreamUrlKind.PLAYLIST) {
+                            QuantumIcon(Glyph.Lock, tint = color.copy(alpha = 0.5f), size = 12.dp)
                             Spacer(modifier = Modifier.width(4.dp))
                         }
                         Text(
-                            text = preset.frequency,
-                            color = color,
+                            text = station.dial,
+                            color = if (live) color else color.copy(alpha = 0.45f),
                             fontFamily = Fonts.ChakraPetch,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp

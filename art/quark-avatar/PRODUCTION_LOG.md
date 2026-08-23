@@ -1415,119 +1415,224 @@ branch returns the exact previous values, so it cannot move anything on the scre
 Adding a dependency immediately before a test round is the kind of risk this track has learned to
 take separately.
 
+## Phase 30 — Fold 6 round 5: two minor items, both wider than reported
+
+The sideload passed. The adaptive pass reads well on the inner display, the whole house-control sweep
+is accepted, and only two things came back.
+
+### A fix that was never enforced
+
+Round 4 "fixed" the ∞ tile by giving it a glyph in the value row so it would match its siblings' two
+element rhythm. It did match — in *content*. Nothing in that change made the tiles the same HEIGHT,
+because they are wrap-content boxes in a weighted Row with no shared height, and a drawn 10dp mark is
+simply shorter than a text line box carrying a font's ascent and descent.
+
+That is the lesson worth keeping: **matching the structure is not the same as matching the geometry.**
+The round-4 comment claimed the slot "occupies the row the number occupies", and it was written in
+good faith, but nothing in the code made that true. It is true now — an invisible sizer in the exact
+text style, plus a minimum above the glyph size, so both branches resolve to the same height by
+construction rather than by having looked right once.
+
+Checking the sibling row found the identical bug **inverted** — there the ∞ tile was taller, because
+it took a different code path entirely. One tile shape now, both scales. The Director reported one
+symptom; the cause had two.
+
+### A path that was correct, rendered badly, hiding a real constraint
+
+Reported as the weights directory being wrong: `/storage/emulated/0/Android/data/…`. It is not wrong.
+`/sdcard` is a symlink to `/storage/emulated/0` — same directory, and `absolutePath` just returns the
+resolved form.
+
+Worth recording because the instinct was to "fix the path", and the path had nothing wrong with it.
+What was actually wrong sat underneath: **on Android 11+ that folder is not browsable from an
+on-device file manager at all.** Scoped storage hides an app's own `Android/data/<pkg>/`. So the
+panel was showing a correct, unreachable location as though it were a route, to an Operator holding
+only the phone. Displaying it in shorter form is cosmetics; labelling it adb-only and pointing at
+PICK FILE is the fix.
+
+Third time this track's "verify with a decisive test, not a plausible fix" rule has paid: the badge's
+dead space was a bounding box counting invisible ink, the voice fault was latency, and this was a
+correct path with a platform restriction behind it.
+
+## Phase 31 — the hinge, and a build lock that was never what it looked like
+
+### QUARK is off the crease
+
+The oldest open item on this track's list closes here. Since Phase 26 the log has said "QUARK is
+centred, which puts her across the fold" and every adaptive pass since has failed to help, for a
+reason worth stating plainly: **those passes measured size, and a hinge is a position.** No amount of
+clamping against a measured viewport can find a crease. It needed the platform, and the platform
+needed a dependency.
+
+Taken deliberately AFTER the adaptive chrome passed on hardware rather than alongside it — so if
+something regresses on the next sideload there is exactly one candidate for it.
+
+`avoidHinge` moves her rather than resizing her pane. That is a specific call about what she is: a
+fixed-aspect projection plate. Narrowing the pane scales her down, which loses the thing Phases 15-21
+were built to protect. Moving her costs only symmetry, and the housing she projects from was never
+symmetric anyway.
+
+The same modifier went onto `QuantumDialog` — one place, every modal in the OS. Worth noting because
+it is the payoff of round 4's decision to write the house vocabulary down once: hinge awareness for
+every dialog in the OS was a three-line change, where before it would have been three modules'
+worth of Material AlertDialogs, none of which could have had it at all.
+
+### The build lock was a second JVM the whole time
+
+Four occurrences across two rounds of `FileSystemException … classes.jar`, each cleared by hand.
+Round 4 guessed Gradle's file-watcher and set `vfs.watch=false`, which reduced the frequency enough to
+look like a partial fix. It was not a fix; it was noise moving.
+
+Enumerating the actual processes settled it in one command: `gradlew --stop` kills the **Gradle**
+daemon, and Kotlin compiles in a separate `KotlinCompileDaemon` JVM that survives it and keeps
+handles on the output jars. Compiling in-process removes the second JVM.
+
+This track's own rule caught it, late: **dump the data rather than reason about it.** Two rounds were
+spent treating a locked file as a Gradle quirk without once asking which process held the lock.
+
+---
+
+## Phase 32 — the modules stop pretending
+
+The arc this session closed is bigger than any one item in it, so it is worth naming: **QuantumOS
+stopped being a beautifully-dressed prop and became a set of instruments that do things.**
+
+That framing came from the Director's question — *"can we work on the core modules so their content
+is no longer fictional placeholders but something actually functional"* — and the first honest answer
+was that the premise was only half right.
+
+### The audit came first, and it changed the plan
+
+Eight modules were read rather than assumed about. **Five were already real**: CAM (CameraX capture,
+film processing, Room-persisted spool log), MAPS (MapLibre + GPS), AUDIO (MediaRecorder/MediaPlayer,
+with a genuine `maxAmplitude` waveform), SIGNAL (Telephony/Wifi sensors), CONFIG/STATUS/LOG. Only
+**COMMS and RADIO were fiction end to end**, and **FILES was the interesting case** — entirely real
+code doing real work, in a private sandbox full of invented documents. Functional, and still fiction.
+
+Auditing before proposing meant the session spent its effort on the three things that were actually
+hollow instead of "improving" five that were already fine.
+
+### The constraint that shaped everything
+
+**RADIO cannot be made a real FM receiver.** Android exposes no public tuner API and the Fold 6 has
+no tuner. That is not a defect to fix, it is a fact that changes what the module can BE — and raising
+it as a decision rather than quietly building something adjacent is what let the Director choose
+internet streams and a real weather band instead. Same for COMMS: there is no field network out
+there, so satellite passes, ciphers and device-to-device were choices about identity, not features.
+
+### What was built
+
+* **COMMS ciphers** — `:core/FieldCipher.kt`. Was decode-only, on three hardcoded INTERCEPT strings.
+  Now both directions, five formats, **AES-256-GCM** with PBKDF2. It was also the *third* copy of the
+  same codecs in the repo; `FieldDecoder` now delegates and COMMS's private copies are gone.
+* **FILES** — a two-root storage layer. Real device storage through SAF, archive kept alongside.
+* **RADIO** — a receiver that produces audio, a live directory with pinning, and a real WX band.
+* **COMMS satellites** — `:core/Orbital.kt`, SGP4 near-Earth, real ISS/NOAA passes.
+* **QUARK resources** — voice and weights folded into one provisioning screen.
+* **Hinge awareness** — `androidx.window`, `FoldPosture`, `avoidHinge` on QUARK and every dialog.
+
+### The three findings worth carrying forward
+
+**1. Honesty is a feature, and it kept being the hard part.** The recurring design problem was never
+"how do we compute this" but "what do we show when we cannot". Every module landed on the same rule:
+*an absent source is a state to report, not a blank to leave.* `WxState.alertsAreAuthoritative` exists
+so "no warnings in force" and "we cannot see whether there are warnings" never render alike. The
+satellite panel **refuses** to predict from stale elements rather than drawing drifted times. RADIO's
+reception meter went to discrete steps because a digital stream reporting "73%" lies with more
+precision than the truth has. The old smooth meter was deleted rather than kept beside the real one —
+two answers to one question, and the confident-looking one was wrong.
+
+**2. Silent failure was the enemy in every module, and the fixes rhyme.** `.m3u` vs `.m3u8`; a
+cleartext stream refused before it reached the network; a SAF cache empty after cold start; SGP4
+returning a plausible vector for wrong constants. None of these throw. All of them look like
+"the thing is broken" from outside. The answer each time was a **decisive test rather than a
+plausible fix** — enumerate the processes holding the jar, assert the ISS altitude band, pin the
+`nossl` link ordering.
+
+**3. Writing the vocabulary down once paid off within the same session.** `HouseControls.kt` was
+built to stop hand-rolling the same button a seventh time. Two rounds later, hinge awareness for
+every modal in the OS was a three-line change — impossible with three modules' worth of Material
+`AlertDialog`s.
+
+### One thing I got wrong, recorded because the pattern matters
+
+A test asserted satellite range 300–3000 km unconditionally and failed at 11,502 km. The code was
+right; **the assertion was wrong** — that bound only holds above the horizon, and below it the line
+of sight runs through the planet. Physics tests are only as good as the physics in them. Same shape
+as the badge's "dead space" that turned out to be a bounding box counting invisible ink.
+
 ---
 
 ## ▶ RESUME HERE — next session
 
-**State.** Three Fold 6 rounds have landed since the last resume block, and the identity/icon work is
-now complete end to end. What shipped, newest first:
+**State: everything below is CONFIRMED ON THE FOLD 6.** The Director sideloaded and tested the full
+set this session and reported it all working and reading right — streaming (SomaFM through the portal
+chain, CCTV-1, NHK, ifeng), the directory and pinning, WX, the cipher workspace, satellite passes,
+FILES on real storage, QUARK's resources screen, CAM's ∞ tiles on both scales, and QUARK plus the
+dialogs half-folded on the hinge.
 
-* **Badge centring** (Phase 28) — above.
-* **Fold 6 round 3** — six defects fixed: RADIO's Material controls replaced with the house idiom
-  (new shared `SteppedSlider` in `:app-shell`), RADIO's carrier-wave meter no longer drawing outside
-  its own canvas (and its needle now shares the arc's pivot), the doubled ring removed from the
-  floating trigger, CAM's focus reading moved inside its reticle, CAM's mode dial mounted on the
-  console corner as a 3/4 dial, and `Glyph.Infinity` redrawn as a real lemniscate.
-* **APPS-grid icon pack** — 25 drawn marks matched by package id, with unrecognised apps falling back
-  to their own icon put through the phosphor luminance map. The grid was the last large off-palette
-  surface in the OS.
-* **The Glyph Sweep** — 40 font-fallback marks across 10 modules replaced with drawn glyphs; verified
-  40 → 0 and still 0 after the RADIO restyle.
-* **Phases 25–27** — THINKING plate (Director's pick: candidate B at denoise 0.30, both bust and body
-  sets), hologram trigger art, app badge re-paletted from the Director's reference.
+**182 unit tests, 0 failures.** `test` + `assembleDebug` green locally. Nothing committed — the
+Director commits personally.
 
-Full code-side detail lives in `BUILD_LOG.md`'s RESUME HERE; this file keeps the art-track reasoning.
+### What the OS now is
 
-**Everything above is compile-verified and green** (`test` + `assembleDebug`, 86 unit tests, 0
-failures) **and none of it is on-device-verified beyond the round that prompted it.** The Fold 6 is
-still the judge.
+Every one of the eight instruments does something real. There is no module left whose content is
+invented. Full round-by-round detail is in `BUILD_LOG.md`; this file keeps the reasoning.
 
----
+### 1. The obvious next build — two-pane reflow
 
-### 1. The batched Fold 6 pass — this is the next session's first job
+Chosen by the Director several rounds ago and deferred to keep hinge awareness testable on its own.
+It is now the biggest remaining win from the hardware, and the groundwork is all in place:
+`FoldPosture` exists, the house control vocabulary is single-sourced, and the adaptive chrome has
+passed on device.
 
-It has been deferred three times now and the backlog of unverified work is the largest it has been.
-In rough priority:
+* **QUARK** is the flagship: avatar in one pane, conversation and rail in the other, instead of the
+  conversation overlaid on her with a 300dp headroom spacer. That spacer is a workaround for a
+  single-pane layout and should disappear on a wide screen.
+* **FILES** (explorer | file detail) and **COMMS** (channels | content) are the natural next two.
+* The Director's answer on the look question was **reflow, not uniform scale** — use the extra space,
+  accept that proportions differ from the cover screen.
 
-1. **RADIO** — does it now read as the same OS as the other modules? And do the stepped bars tune
-   and set volume comfortably by drag? They quantise, so they will feel notchier than the Material
-   pills did. That is intended; whether 32 segments (carrier) and 20 (volume) is the right grain is a
-   feel call only the hand can make.
-2. **CAM** — tap to focus and confirm nothing is occluded; check the corner dial clears both the
-   SENSOR ISO row and the CORE SYMMETRY label; look at the ∞ tiles in both scales.
-3. **The floating trigger against a LIGHT wallpaper as well as a dark one.** The CRT-ground disc is
-   now the only thing separating her from the background, since her ring is gone.
-4. **The APPS grid** — recognised apps should show a themed mark, unrecognised ones their own
-   silhouette in phosphor rather than vendor colour. The failure mode to watch is a very dark icon:
-   little luminance to map means little to see. Report any app whose match is plainly wrong; the
-   rules are heuristic and trivial to extend once real package ids from the Fold are known.
-5. **Icon legibility at 12–20dp across all three hues.** This check finally means something — before
-   the sweep it was testing Android's emoji font, not house art.
-6. ~~**C1's battery number.**~~ **CLOSED by Director ruling (Phase 29), not by measurement.** Their
-   verdict from real use: looks good, no drastic battery drop. **The 320 ms crossfade and the AMBIENT
-   loop keep.** Note for whoever reads the code next: there is no in-app swap for either — the
-   assistant view calls `QuarkProjection(modifier = ...)` with all defaults and `ambient` defaults to
-   `true`. The RENDER/FRAMING/AMBIENT controls live only in `QuarkAvatarActivity`'s dev
-   `DemoControlRow`, which is not a shipped surface.
+### 2. Blocked only on the Director
 
-### 2. Then, in rough priority
+* **QUARK's voice.** The provisioning flow, the honest `MODEL: NOT IMPORTED` reporting and the
+  fallback warning are all built and tested. It needs a sherpa Kokoro `.tar.bz2` on the device to
+  verify end to end. Until then she is mute by design, and says so.
+* **Release signing / Checkpoint β.** `app/release.keystore` and `keystore.properties` are gitignored
+  and **not on this machine** — the M7 container that generated them was reclaimed. A new keystore
+  means a different signing identity and a forced uninstall of every existing build. Worth resolving
+  before it becomes urgent.
+* **RADIO NISEKO** was removed for want of a real stream URL. The JCBA simul-radio player exposes one
+  separately from the timetable API if it is ever wanted back.
 
-- **The hinge. Director: wanted, but explicitly low priority** (Phase 29) — the inner display is
-  mostly used for entertainment, so this blocks nothing. When it is picked up, note that
-  "auto-stretch that preserves the current designs" splits into two genuinely different things, and
-  the choice is a look call rather than a technical one: a **uniform scale** preserves every layout
-  proportion exactly, while **reflow** (what Compose already does) uses the extra space but changes
-  proportions. Separately, there is still no `FoldingFeature` awareness anywhere, so QUARK is centred
-  across the fold.
-- **The App Shell chrome has had no adaptive pass at all** — nameplate, channel strip, action rail.
-  C2 was scoped to the avatar's framing, which is what it named.
-- ~~**`QuarkModelConfig.DOWNLOAD_URL` is still `""`.**~~ **CLOSED (Phase 29).** The Director's call
-  was to remove the download path outright rather than host anything. IMPORT is the documented
-  primary path; the reasoning is in `QuarkOnDeviceBrain.kt`'s module header so it is not re-added.
-- **Two dead-vocabulary items.** `Glyph.Shutter` (CAM's shutter is a bespoke Canvas dial) and the
-  `AppGlyph` pack's unreachable entries. The first wants a ruling like `ModeToggle` got; the second
-  is inherent to a third-party pack and is why it is a separate enum.
-- **The QUANTUMOIS typo** is still on `reference/QuantumLauncherIcon_reference.png`. The badge drops
-  the strapline so it never ships, but the source art carries it.
-- **`QuantumLauncherIconRef_NoText` / `_Hologram`** arrived after the badge was already built from
-  the older reference. Both are better sources — no strapline to crop, and the hologram has alpha.
-  Re-running the badge from `_NoText` would drop the frame-cropping step entirely. Not done because
-  the current badge came out clean; worth an hour if the badge is ever revisited.
-- **`AppIconPackRef` has 56 subjects; the pack uses 25.** The rest (Crypto, Stocks, Hotel, Meditation
-  …) have no counterpart in a field multi-tool. If the Director wants broader coverage, extend
-  `PACKAGE_RULES` from real Fold 6 package ids rather than guessing at categories.
+### 3. Worth doing, in rough priority
 
-### 3. Standing notes for whoever picks this up
+* **COMMS device-to-device messaging** — the last item from the Director's original COMMS list and
+  the most on-theme thing left in the OS: a real field net between two units over Bluetooth or
+  Wi-Fi Direct. Largest build here, and it needs a second device to test at all.
+* **A settings home, and STATUS/LOG depth.** Chosen by the Director and never started. Phosphor,
+  region, boot pace, voice, weights and the kill switch live in three different places; the QUARK
+  resources screen showed what consolidating looks like.
+* **Japan alert feed.** WX ships `BEST_EFFORT` with nothing wired, and says so. JMA publishes usable
+  JSON but it is undocumented and area-code keyed — a real piece of work, not a URL swap.
+* **Persist the QUARK kill switch.** Still process-only. Because the launcher is the HOME app the
+  process effectively never dies, so it behaves as if persisted until it does not — the exact trap
+  that caused the MANAGE WEIGHTS bug. Worth making explicit rather than accidental.
+* **`AppIconPackRef` has 56 subjects; the pack uses 25.** Extend `PACKAGE_RULES` from real Fold 6
+  package ids if broader APPS-grid coverage is wanted.
 
-- **Local Gradle works** — `JAVA_HOME=C:\Program Files\AdoptOpenJDK\jdk-17.0.0.20-hotspot`, NOT
-  Android Studio's JBR (Java 25, which Gradle 8.9 cannot run on and which fails with a bare,
-  unreadable `25.0.2`). Several earlier sessions wrongly concluded local builds were impossible.
-- **The geometry previews are NOT Compose renders.** `comfy/glyph_geometry_preview.py` and
-  `comfy/app_glyph_preview.py` re-plot the same normalised coordinates in PIL. They are good at
-  catching shape mistakes (they caught `Infinity` reading as "oo", `Settings` reading as a sun, and
-  `Notes`/`News` being the same rectangle) and prove nothing about how Compose draws them.
-- **The state plates ship as RENAMED drawables**, not as the `*_keyed.png` exports:
-  `quark-avatar/src/main/res/drawable-nodpi/quark_state_*.png` and `quark_body_*.png`. Exporting a
-  keyed plate alone changes nothing on device — this was nearly missed once.
-- **The shared crop box for state plates is `--keep-base --box=121,40,900,996`.** It was undocumented
-  and had to be recovered by mask alignment. Any future plate must use it.
-- **ComfyUI's split:** right for illustrative badges (app icon, trigger medallion), wrong for UI
-  glyphs (they need live retinting, exact geometry and uniform stroke weight at 12–40dp). Recorded so
-  it is not re-litigated.
+### 4. Standing notes (unchanged, and all still true)
 
-### 4. Standing rules
-
-- **Ship the APK after any major or significant change** for a Fold 6 sideload pass -- do not wait to
-  be asked. Recorded in `CLAUDE.md`. The first hardware pass found three defects that nine phases of
-  emulator verification had missed.
-- **Nothing is committed.** The Director commits personally.
-- **Flag design forks, do not lock them silently.** Proportion, palette and look calls go to the
-  Director. This session alone that rule caught the app-icon reference's palette conflict, the
-  denoise pick for the THINKING plate, and the FRAMING behaviour on the fold.
-- **Verify with a decisive test, not a plausible fix.** The habit paid for itself repeatedly: the
-  "voice is broken" report was latency and not a voice fault; the neck-glow concern dissolved when
-  measured; the badge's dead space was a bounding box counting invisible ink, not a centring bug.
-
-*(The former resume list -- triage of the Phase 24 hardware pass, the phosphor-sync repro, the voice
-model import, the first C1 run -- is retired: every item in it has since been closed. See Phases
-25-28 and `BUILD_LOG.md` for what replaced them.)*
+* **Local Gradle works** — `JAVA_HOME=C:\Program Files\AdoptOpenJDK\jdk-17.0.0.20-hotspot`, not
+  Android Studio's JBR.
+* **Kotlin compiles in-process** (`kotlin.compiler.execution.strategy=in-process`). This is the fix
+  for the recurring `FileSystemException … classes.jar`: `gradlew --stop` kills the Gradle daemon but
+  **not** the separate `KotlinCompileDaemon` that was holding the jars.
+* **XML comments cannot contain `--`.** It breaks the manifest merger with an error that names the
+  file but not the reason. Cost a build this session.
+* **Ship the APK after any significant change** for a Fold 6 pass, without waiting to be asked.
+* **Flag design forks, do not lock them silently.** This session that rule produced the RADIO
+  "no FM tuner exists" fork, the WX alert-coverage fork, and the SomaFM URL problem — all raised
+  before building rather than discovered after.
+* **Verify with a decisive test, not a plausible fix.** Four for four this session.
+* **Nothing is committed.** The Director commits personally.

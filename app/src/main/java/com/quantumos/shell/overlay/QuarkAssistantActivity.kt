@@ -86,6 +86,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.quantumos.appshell.GlyphLabel
 import com.quantumos.appshell.SegmentedGauge
+import com.quantumos.appshell.rememberFoldState
+import com.quantumos.appshell.avoidHinge
 
 /*
  * QuantumOS — QUARK Assistant View. Full-screen phosphor surface: a large central reactive presence
@@ -199,6 +201,9 @@ class QuarkAssistantActivity : ComponentActivity() {
             // onDeviceBrain() resolves the ONE shared QuarkBrainProvider instance; the model itself
             // isn't loaded until it's present on disk and the auto-load below fires, or the Operator
             // taps ACQUIRE/PICK FILE/IMPORT FILE in the acquisition panel.
+            // One read of the platform's fold posture for this whole surface.
+            val fold by rememberFoldState()
+
             val onDeviceBrain = QuantumRuntime.onDeviceBrain()
             val brainReadyState by onDeviceBrain.state.collectAsState()
             val brainLoaded = brainReadyState is BrainReadyState.Loaded
@@ -294,7 +299,21 @@ class QuarkAssistantActivity : ComponentActivity() {
                     //
                     // It takes no state: posture, speaking and stealth come from the same engine
                     // this screen already reads (B4), so the two cannot disagree.
-                    QuarkProjection(modifier = Modifier.fillMaxSize())
+                    /*
+                     * Hinge awareness (Fold 6 round 6). She is centred and fills the surface, which
+                     * on the inner display put her face across the fold -- flagged since Phase 26
+                     * and unfixable until now, because a hinge is a POSITION and every adaptive pass
+                     * before this one only measured SIZE.
+                     *
+                     * `avoidHinge` slides her into the larger pane rather than narrowing her: she is
+                     * a fixed-aspect projection plate, so shrinking her pane would scale her down,
+                     * whereas moving her keeps her at full size and merely off-centre -- and the
+                     * housing she projects from is already asymmetric by design.
+                     *
+                     * A no-op unless the fold is actually SEPARATING, so a fully-open Fold 6 (which
+                     * still reports a hinge) and every non-folding device are untouched.
+                     */
+                    QuarkProjection(modifier = Modifier.fillMaxSize().avoidHinge(fold))
 
                     // A scrim, because QUARK is bright and the conversation has to stay readable
                     // over her. Measured on the first build: the acquisition panel's body text sat
@@ -408,9 +427,25 @@ class QuarkAssistantActivity : ComponentActivity() {
                             )
                         }
 
-                        // Headroom, not a placeholder: QUARK is behind this Column now, and this is
-                        // what keeps her face clear of the conversation. Tuned on device.
-                        if (!holstered) Spacer(Modifier.height(PRESENCE_HEADROOM))
+                        /*
+                         * Headroom, not a placeholder: QUARK is behind this Column and this is what
+                         * keeps her face clear of the content.
+                         *
+                         * ROUND 8 -- it is CONTENT-DEPENDENT now, and that is the "[ MANAGE
+                         * RESOURCES ] returns nothing" report. 300dp of clearance plus a resources
+                         * panel that is genuinely tall left the panel squeezed into whatever was
+                         * left, so tapping the control appeared to do nothing at all.
+                         *
+                         * The spacer exists to keep the CONVERSATION off her face. While the
+                         * Operator is provisioning they are reading a form, not talking to her, so
+                         * the panel gets the room and she gets a smaller crown. Nothing is hidden;
+                         * the two states simply want different splits.
+                         */
+                        val showingResources = !holstered &&
+                            ((!brainLoaded && !killSwitchActive) || forceAcquisition)
+                        if (!holstered) {
+                            Spacer(Modifier.height(if (showingResources) RESOURCES_HEADROOM else PRESENCE_HEADROOM))
+                        }
 
                         // ----- body: first-run acquisition panel, or normal content -----
                         // Shows automatically (brief §3) whenever the brain isn't loaded yet AND the
@@ -439,7 +474,7 @@ class QuarkAssistantActivity : ComponentActivity() {
                             // persisted, so the reason it never came back on its own is that
                             // QuantumRuntime is a process singleton and the launcher process is the
                             // HOME app -- it effectively never dies, so the flag never reset.
-                            ModelAcquisitionPanel(
+                            QuarkResourcesPanel(
                                 readyState = brainReadyState,
                                 brainLoaded = brainLoaded,
                                 // A way OUT, and the second half of the same bug: `forceAcquisition`
@@ -454,6 +489,21 @@ class QuarkAssistantActivity : ComponentActivity() {
                                 activeModel = activeModel,
                                 installedModels = installedModels,
                                 customLabel = customLabel,
+                                externalImportDir = onDeviceBrain.externalImportDir,
+                                // Voice provisioning moved in here (Director call): a speech model
+                                // and a weight set are the same KIND of thing -- a large file the
+                                // Operator has to supply before QUARK is fully herself -- and they
+                                // were in two different places for no reason other than having been
+                                // built in different phases.
+                                isH2 = voiceId == QuantumRuntime.VoiceIdentity.QUARK_H2,
+                                voiceModelReady = voiceModel.modelReady,
+                                voiceModelMissing = voiceModel.missing,
+                                voiceModelStatus = voiceModelStatus,
+                                onImportVoiceModel = {
+                                    voiceModelLauncher.launch(
+                                        arrayOf("application/x-bzip2", "application/octet-stream", "*/*")
+                                    )
+                                },
                                 onSelectModel = { model ->
                                     onDeviceBrain.setActiveModel(model)
                                     scope.launch { onDeviceBrain.loadModel() }
@@ -646,7 +696,7 @@ private fun RailButton(
  * progress indicators, no generic spinner).
  */
 @Composable
-private fun ModelAcquisitionPanel(
+private fun QuarkResourcesPanel(
     readyState: BrainReadyState,
     color: Color,
     dimColor: Color,
@@ -656,6 +706,12 @@ private fun ModelAcquisitionPanel(
     activeModel: QuarkModel,
     installedModels: Set<String>,
     customLabel: String,
+    externalImportDir: String? = null,
+    isH2: Boolean = false,
+    voiceModelReady: Boolean = false,
+    voiceModelMissing: List<String> = emptyList(),
+    voiceModelStatus: String = "",
+    onImportVoiceModel: () -> Unit = {},
     onDismiss: (() -> Unit)? = null,
     onSelectModel: (QuarkModel) -> Unit,
     onImport: (QuarkModel) -> Unit,
@@ -673,7 +729,7 @@ private fun ModelAcquisitionPanel(
         // demand now, not only on first run, so opened with a healthy brain it would otherwise have
         // announced that her weights are "not yet on this device" while she was answering.
         Text(
-            if (brainLoaded) "QUARK WEIGHTS" else "ACQUIRING QUARK",
+            if (brainLoaded) "QUARK RESOURCES" else "ACQUIRING QUARK",
             color = color, fontFamily = font, fontSize = 14.sp, fontWeight = FontWeight.Bold
         )
         Text(
@@ -742,8 +798,8 @@ private fun ModelAcquisitionPanel(
             }
         }
 
-        // --- the catalogue: one row per slot ---
-        Text("// WEIGHT SETS", color = dimColor, fontFamily = font, fontSize = 11.sp)
+        // --- MIND: the weight-set catalogue, one row per slot ---
+        Text("// MIND — WEIGHT SETS", color = dimColor, fontFamily = font, fontSize = 11.sp)
         QuarkModelCatalog.all.forEach { model ->
             ModelSlotRow(
                 model = model,
@@ -757,6 +813,78 @@ private fun ModelAcquisitionPanel(
                 onImport = { onImport(model) },
                 onDelete = { onDelete(model) },
             )
+        }
+
+        // --- VOICE: the speech model, provisioned the same way ---
+        /*
+         * Why this lives here now (Director call, round 6): a speech model and a weight set are the
+         * same kind of object -- a large file the Operator has to supply before QUARK is fully
+         * herself -- and they sat in two different places purely because they were built in
+         * different phases. The Operator thinking "what does she still need" had to look twice.
+         *
+         * What stays in the settings panel is LIVE state: is speech on, is the engine up, which
+         * identity is selected. What moved here is PROVISIONING: what is on disk, what is missing,
+         * and the control that fixes it. That split is the one that makes the settings panel
+         * glanceable and this screen actionable.
+         */
+        Text("// VOICE — SPEECH MODEL", color = dimColor, fontFamily = font, fontSize = 11.sp)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .border(BorderStroke(1.dp, if (voiceModelReady) color else dimColor))
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "KOKORO MULTI-LANG V1.0",
+                    color = if (voiceModelReady) color else dimColor,
+                    fontFamily = font, fontSize = 12.sp, fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    if (voiceModelReady) "READY" else "ABSENT",
+                    color = if (voiceModelReady) color else dimColor,
+                    fontFamily = font, fontSize = 10.sp
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "SHERPA TARBALL (.tar.bz2) · EXTRACTED ON IMPORT",
+                color = dimColor, fontFamily = font, fontSize = 10.sp
+            )
+            if (!voiceModelReady && voiceModelMissing.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "MISSING: " + voiceModelMissing.joinToString(" · "),
+                    color = dimColor, fontFamily = font, fontSize = 9.sp
+                )
+            }
+            /*
+             * The line that would have answered the first Fold 6 question on the spot. Selecting
+             * QUARK-H2 without the model does NOT error -- she quietly speaks in the placeholder
+             * voice, so from outside the two are indistinguishable. Said plainly, in --warn, because
+             * a QUARK who is not using her own voice is a degraded state the Operator should see
+             * rather than infer.
+             */
+            if (isH2 && !voiceModelReady) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "IDENTITY IS SET TO QUARK-H2 BUT THE MODEL IS ABSENT — SHE IS SPEAKING IN THE " +
+                    "PLACEHOLDER VOICE.",
+                    color = Phosphor.Warn, fontFamily = font, fontSize = 9.sp
+                )
+            }
+            if (voiceModelStatus.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(voiceModelStatus, color = color, fontFamily = font, fontSize = 10.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SlotAction(
+                    if (voiceModelReady) "RE-IMPORT" else "PICK FILE",
+                    color, font, !busy, Modifier.weight(1f), onImportVoiceModel
+                )
+            }
         }
 
         // CONTINUE OFFLINE -- available except mid-transfer, so a declined or failed acquisition
@@ -796,9 +924,53 @@ private fun ModelAcquisitionPanel(
         }
 
         Spacer(Modifier.height(4.dp))
+        /*
+         * The side-load path, printed where it can be READ rather than only inside an error.
+         *
+         * Before this, the only way to discover where IMPORT looks was to tap IMPORT on an empty
+         * slot and read the failure. That is a directory the Operator has to type into an adb
+         * command on another machine; it cannot live in an error state.
+         *
+         * The per-slot FILENAME is the part that actually catches people out, so each row's exact
+         * name is listed rather than one generic example -- the file must match the slot it is being
+         * pushed into, byte for byte.
+         */
+        Text("// WEIGHT-SET SIDE-LOAD PATH (ADB ONLY)", color = dimColor, fontFamily = font, fontSize = 10.sp)
+        Spacer(Modifier.height(2.dp))
+        if (externalImportDir != null) {
+            Text(
+                externalImportDir,
+                color = color, fontFamily = font, fontSize = 10.sp
+            )
+            Spacer(Modifier.height(2.dp))
+            QuarkModelCatalog.all.forEach { m ->
+                Text(
+                    "· ${m.fileName}  → ${m.displayName}",
+                    color = dimColor, fontFamily = font, fontSize = 9.sp
+                )
+            }
+        } else {
+            Text(
+                "EXTERNAL STORAGE UNAVAILABLE — USE PICK FILE",
+                color = Phosphor.Warn, fontFamily = font, fontSize = 10.sp
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        /*
+         * The part that actually matters, and the reason the path alone was not enough (Fold 6
+         * round 5). On Android 11+ an app's own `Android/data/<pkg>/` directory is NOT browsable
+         * from an on-device file manager -- scoped storage hides it. So this path is reachable from
+         * a computer over adb and from nowhere else, and an Operator holding only the phone can look
+         * at it, type it in correctly, and still never get there.
+         *
+         * PICK FILE has no such restriction: it goes through the system document picker, needs no
+         * permission on API 33+, and reads from Downloads or anywhere else the file happens to be.
+         * It is the on-device route and it is now labelled as such rather than listed as a peer.
+         */
         Text(
-            "PICK FILE: browse device · IMPORT: reads the adb push path for that set",
-            color = dimColor, fontFamily = font, fontSize = 10.sp
+            "THAT FOLDER IS NOT BROWSABLE ON THE DEVICE ITSELF. TO LOAD A SET FROM THIS UNIT, " +
+            "USE PICK FILE — IT READS FROM DOWNLOADS OR ANYWHERE ELSE AND NEEDS NO PATH.",
+            color = dimColor, fontFamily = font, fontSize = 9.sp
         )
     }
 }
@@ -943,6 +1115,10 @@ private fun FreeTextEntry(color: Color, dimColor: Color, font: FontFamily, onSub
 // shoulders rather than her head.
 private val PRESENCE_HEADROOM = 300.dp
 
+// Headroom while the resources panel is up. Enough that she is still present above the form, far
+// less than the conversation needs -- a provisioning screen is read, not spoken to.
+private val RESOURCES_HEADROOM = 96.dp
+
 // The scrim behind the conversation. Starts below QUARK's face and reaches full strength before the
 // first line of text, so she is unobscured where it matters and the copy is legible where it sits.
 private const val SCRIM_START = 0.34f
@@ -997,7 +1173,6 @@ private fun QuarkConfigPanel(
             if (brainLoaded) activeModelLabel else "NOT LOADED",
             color, dimColor, font
         )
-        ConfigRow("[ MANAGE WEIGHTS ]", "", color, dimColor, font, onClick = onManageWeights)
         // The kill switch forces free text back onto the Scripted-Line Library even with a healthy
         // brain. `--warn` red when engaged, because a degraded QUARK is a state the Operator must be
         // able to see at a glance rather than discover by her answers getting worse.
@@ -1026,32 +1201,30 @@ private fun QuarkConfigPanel(
             )
         }
         ConfigRow(
-            "IDENTITY", if (isH2) "QUARK-H2" else "PLACEHOLDER",
-            color, dimColor, font, onClick = onToggleVoiceIdentity,
+            "IDENTITY",
+            // Still names the FALLBACK when H2 is selected without its model, so this row can never
+            // claim a voice she is not actually using.
+            when {
+                !isH2 -> "PLACEHOLDER"
+                voiceModelReady -> "QUARK-H2"
+                else -> "QUARK-H2 (FALLING BACK)"
+            },
+            if (isH2 && !voiceModelReady) Phosphor.Warn else color, dimColor, font,
+            onClick = onToggleVoiceIdentity,
         )
-        // Only offered for H2 — PLACEHOLDER is Android's own TTS and needs nothing imported.
-        if (isH2) {
-            // The row that would have answered the Fold 6 question on the spot. H2 with no model
-            // does not error -- it quietly speaks in the placeholder voice, so the only way to tell
-            // them apart from outside is to say so here.
-            ConfigRow(
-                "MODEL",
-                if (voiceModelReady) "READY" else "NOT IMPORTED",
-                if (voiceModelReady) color else Phosphor.Warn, dimColor, font,
-            )
-            if (!voiceModelReady && voiceModelMissing.isNotEmpty()) {
-                Text(
-                    "MISSING: " + voiceModelMissing.joinToString(" · "),
-                    color = dimColor, fontFamily = font, fontSize = 10.sp,
-                    modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
-                )
-            }
-            ConfigRow(
-                "[ IMPORT VOICE MODEL ]",
-                voiceModelStatus.ifBlank { "" },
-                color, dimColor, font, onClick = onImportVoiceModel,
-            )
-        }
+
+        /*
+         * One door for both (Director call, round 6). This panel used to carry a MANAGE WEIGHTS row
+         * in // MIND and a separate IMPORT VOICE MODEL row in // VOICE -- two entrances to two
+         * screens for the same task, and the Operator had to know which subsystem owned the thing
+         * they were missing.
+         *
+         * Provisioning is now one screen and one control, at the bottom where it reads as "and if
+         * something above is missing, go here". Everything left in the panel is live state the
+         * Operator only wants to GLANCE at.
+         */
+        Spacer(Modifier.height(8.dp))
+        ConfigRow("[ MANAGE RESOURCES ]", "", color, dimColor, font, onClick = onManageWeights)
     }
 }
 

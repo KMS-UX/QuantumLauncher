@@ -50,6 +50,9 @@ import com.quantumos.radio.ui.components.SignalStaticCanvas
 import com.quantumos.radio.ui.components.VitalityDropdownConsole
 import com.quantumos.radio.ui.components.VolumeAndStatusCard
 import androidx.compose.foundation.shape.CutCornerShape
+import com.quantumos.radio.ui.components.DirectorySection
+import com.quantumos.radio.ui.components.WxSection
+import com.quantumos.core.RadioBand
 
 /*
  * RadioScreen -- the docked module's main content, replacing the standalone app's RadioAppContent.
@@ -78,7 +81,10 @@ fun RadioScreen(
     val currentBand by viewModel.currentBand.collectAsStateWithLifecycle()
     val frequency by viewModel.frequency.collectAsStateWithLifecycle()
     val volume by viewModel.volume.collectAsStateWithLifecycle()
-    val reception by viewModel.reception.collectAsStateWithLifecycle()
+    val receptionState by viewModel.reception.collectAsStateWithLifecycle()
+    // The components below take a 0..100 meter fill. The state object owns that mapping (see
+    // ReceptionState.meter) so the UI never invents its own idea of what "reception" means.
+    val reception = receptionState.meter
     val stealthMode by viewModel.stealthMode.collectAsStateWithLifecycle()
 
     val configuration = LocalConfiguration.current
@@ -236,6 +242,45 @@ fun RadioScreen(
                             .fillMaxWidth()
                             .heightIn(max = 240.dp)
                     )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    /*
+                     * WX is shown on its own band only. The atmospheric readout is a different kind
+                     * of thing from a transmitter and putting it above the presets on every band
+                     * would push the dial's actual content down for no reason.
+                     */
+                    if (currentBand == RadioBand.WX) {
+                        val wx by viewModel.wx.collectAsStateWithLifecycle()
+                        WxSection(
+                            wx = wx,
+                            bright = themeColor,
+                            dim = themeColor.copy(alpha = 0.6f),
+                            onRefresh = { viewModel.refreshWx() },
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+
+                    val query by viewModel.searchQuery.collectAsStateWithLifecycle()
+                    val results by viewModel.searchResults.collectAsStateWithLifecycle()
+                    val searching by viewModel.searching.collectAsStateWithLifecycle()
+                    val searchNote by viewModel.searchNote.collectAsStateWithLifecycle()
+                    DirectorySection(
+                        query = query,
+                        results = results,
+                        searching = searching,
+                        note = searchNote,
+                        isPinned = { viewModel.isPinned(it) },
+                        bright = themeColor,
+                        dim = themeColor.copy(alpha = 0.6f),
+                        onQueryChange = { viewModel.updateSearch(it) },
+                        onSearch = { viewModel.runSearch() },
+                        onTune = { viewModel.tuneTo(it) },
+                        onPin = { viewModel.pin(it) },
+                        onUnpin = { viewModel.unpin(it) },
+                    )
+
+                    Spacer(modifier = Modifier.height(16.dp))
                 }
             }
         }

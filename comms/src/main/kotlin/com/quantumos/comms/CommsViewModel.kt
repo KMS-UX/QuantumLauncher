@@ -12,6 +12,17 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.quantumos.core.FieldCipher
+import com.quantumos.core.CipherFormat
+import android.app.Application
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import com.quantumos.comms.satellite.SatelliteTracker
+import com.quantumos.comms.satellite.TrackerState
+import com.quantumos.core.GroundStation
 
 /*
  * COMMS domain model + state -- ported from the standalone QuantumComms repo's CommsViewModel
@@ -31,7 +42,6 @@ import java.util.Locale
  *    permission in comms/build.gradle.kts).
  */
 
-enum class CipherFormat { BASE64, MORSE, ROT13 }
 
 enum class LogType { INFO, WARNING, SECURE, ERROR }
 
@@ -64,12 +74,6 @@ data class SatelliteLink(
     val connectionDb: Int
 )
 
-data class PreloadedCipher(
-    val label: String,
-    val payload: String,
-    val format: CipherFormat
-)
-
 data class CommsUiState(
     val selectedChannel: String = "COMMAND",
     val channels: List<Channel> = emptyList(),
@@ -78,15 +82,19 @@ data class CommsUiState(
     val systemLogs: List<SystemLogEntry> = emptyList(),
     val activeBeacons: List<String> = emptyList(),
     val satellites: List<SatelliteLink> = emptyList(),
-    val selectedPreloadedCipherIndex: Int = -1,
+    // Cipher workspace. `selectedPreloadedCipherIndex` is gone with the fake intercepts it indexed.
     val cipherInputText: String = "",
     val cipherOutputText: String = "",
-    // A bounded, one-shot PLEASE STANDBY beat while decodeSignal runs -- real work behind a
+    val cipherFormat: CipherFormat? = null,      // null = auto-detect on decode
+    val cipherPassphrase: String = "",
+    val cipherEncodeMode: Boolean = false,
+    val cipherOk: Boolean = true,
+    // A bounded, one-shot PLEASE STANDBY beat while the cipher runs -- real work behind a
     // stylish card (house style), not a fake spinner and not a ticking loop.
     val isDecrypting: Boolean = false
 )
 
-class CommsViewModel : ViewModel() {
+class CommsViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _state = MutableStateFlow(CommsUiState())
     val state: StateFlow<CommsUiState> = _state.asStateFlow()
@@ -206,71 +214,138 @@ class CommsViewModel : ViewModel() {
 
     // ---------- cipher decryption terminal -- REAL local decoding, no network/AI call ----------
 
+    /*
+     * ---------- satellites (round 8) ----------
+     *
+     * Replaces the invented QSAT-ALPHA / BETA / GAMMA links with real overhead passes for the ISS
+     * and the NOAA/Meteor weather birds, computed from real orbital elements and the Operator's own
+     * position. The orbital mathematics is in :core; the acquisition and staleness policy is in
+     * SatelliteTracker; this holds the state.
+     */
+    private val tracker = SatelliteTracker(app.applicationContext)
+
+    private val _satState = MutableStateFlow<TrackerState>(TrackerState.Idle)
+    val satState: StateFlow<TrackerState> = _satState.asStateFlow()
+
+    fun acquireElements() {
+        if (_satState.value is TrackerState.Fetching) return
+        viewModelScope.launch {
+            _satState.value = TrackerState.Fetching
+            addLog("Requesting orbital elements...", LogType.SECURE)
+            val now = System.currentTimeMillis()
+            val result = tracker.refresh(now)
+            _satState.value = if (result is TrackerState.Ready) {
+                addLog("Elements acquired for ${result.count} objects.", LogType.INFO)
+                predictNow()
+            } else {
+                addLog("Element acquisition failed.", LogType.WARNING)
+                result
+            }
+        }
+    }
+
+    fun predictNow(): TrackerState {
+        val pos = lastKnownPosition()
+        if (pos == null) {
+            val s = TrackerState.Unavailable("NO POSITION FIX — OPEN MAPS ONCE TO ACQUIRE ONE")
+            _satState.value = s
+            return s
+        }
+        val s = tracker.predict(GroundStation(pos.first, pos.second), System.currentTimeMillis())
+        _satState.value = s
+        return s
+    }
+
+    private fun lastKnownPosition(): Pair<Double, Double>? {
+        val ctx = getApplication<Application>().applicationContext
+        val granted = ContextCompat.checkSelfPermission(
+            ctx, android.Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return null
+        val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        return runCatching {
+            lm.getProviders(true)
+                .mapNotNull { lm.getLastKnownLocation(it) }
+                .maxByOrNull { it.time }
+                ?.let { it.latitude to it.longitude }
+        }.getOrNull()
+    }
+
     fun updateCipherInput(input: String) = _state.update { it.copy(cipherInputText = input) }
 
-    fun selectPreloadedCipher(index: Int) {
-        val ciphers = preloadedCiphers()
-        if (index !in ciphers.indices) return
-        val selected = ciphers[index]
-        _state.update {
-            it.copy(
-                selectedPreloadedCipherIndex = index,
-                cipherInputText = selected.payload,
-                cipherOutputText = ""
-            )
-        }
-        addLog("Intercept selected: ${selected.label}", LogType.SECURE)
+    fun updateCipherPassphrase(v: String) = _state.update { it.copy(cipherPassphrase = v) }
+
+    /** null = auto-detect. Auto is only meaningful when decoding; encoding must name a format. */
+    fun selectCipherFormat(format: CipherFormat?) = _state.update {
+        it.copy(cipherFormat = format, cipherOutputText = "")
     }
 
-    fun decryptCipher() {
+    fun setCipherEncodeMode(encode: Boolean) = _state.update {
+        // Encoding has to name a format -- there is nothing to auto-detect when producing output.
+        it.copy(
+            cipherEncodeMode = encode,
+            cipherFormat = if (encode) (it.cipherFormat ?: CipherFormat.BASE64) else it.cipherFormat,
+            cipherOutputText = "",
+        )
+    }
+
+    /** Put the result back in the input box, so decode-then-re-encode is one tap rather than a copy. */
+    fun promoteCipherOutput() = _state.update {
+        if (it.cipherOutputText.isBlank()) it
+        else it.copy(cipherInputText = it.cipherOutputText, cipherOutputText = "")
+    }
+
+    /*
+     * The one real transform in COMMS.
+     *
+     * Previously `decryptCipher()`: decode-only, and only for a payload carrying a `Cipher:` /
+     * `Morse:` / `Rot13:` tag, which in practice meant the three hardcoded INTERCEPT strings the app
+     * shipped with. The Operator could not put their own text in and get anything out, which is what
+     * made this a prop rather than a tool.
+     *
+     * Now both directions, five formats, on whatever the Operator types -- routed through
+     * :core's FieldCipher so the codecs are the SAME ones SIGNAL's decoder uses. The module's own
+     * copies of Base64/ROT13/Morse are deleted.
+     */
+    fun runCipher() {
         val raw = _state.value.cipherInputText.trim()
         if (raw.isEmpty() || _state.value.isDecrypting) return
+        val st = _state.value
         viewModelScope.launch {
+            addLog(
+                if (st.cipherEncodeMode) "Encoding payload..." else "Initiating decryption sweep...",
+                LogType.SECURE
+            )
             _state.update { it.copy(isDecrypting = true, cipherOutputText = "") }
-            addLog("Initiating decryption sweep...", LogType.SECURE)
-            delay(500) // a bounded, one-shot PLEASE STANDBY beat -- never a loop
-            _state.update { it.copy(isDecrypting = false, cipherOutputText = decodeSignal(raw)) }
-            addLog("Decryption matrix resolved.", LogType.INFO)
-        }
-    }
+            delay(500)   // a bounded, one-shot PLEASE STANDBY beat -- never a loop
 
-    fun preloadedCiphers(): List<PreloadedCipher> = listOf(
-        PreloadedCipher("INTERCEPT A-201", "Cipher: SE9NRSBORVQgQUNUSVZFLiBTVEFORCBCWSBGT1IgT1JERVJTLg==", CipherFormat.BASE64),
-        PreloadedCipher("INTERCEPT B-902", "Morse: ... . -.-. ..- .-. . / -.-. --- -- -- ... / ... - .- -... .-.. .", CipherFormat.MORSE),
-        PreloadedCipher("INTERCEPT X-112", "Rot13: Qrpelcgvba fvtany sbhaq. Sbyq gbjneq gnpgvpny pbbeqvangrf.", CipherFormat.ROT13)
-    )
-
-    private fun decodeSignal(raw: String): String = try {
-        when {
-            raw.startsWith("Cipher:", ignoreCase = true) ->
-                "FORMAT: BASE64\n\n" + decodeBase64(raw.removePrefix("Cipher:").trim())
-            raw.startsWith("Morse:", ignoreCase = true) ->
-                "FORMAT: MORSE\n\n" + decodeMorse(raw.removePrefix("Morse:").trim())
-            raw.startsWith("Rot13:", ignoreCase = true) ->
-                "FORMAT: ROT13\n\n" + decodeRot13(raw.removePrefix("Rot13:").trim())
-            else -> "UNRECOGNIZED SIGNAL FORMAT.\nExpected a payload prefixed Cipher: / Morse: / Rot13:"
-        }
-    } catch (e: Exception) {
-        "DECRYPTION FAILED: payload does not match its declared format."
-    }
-
-    private fun decodeBase64(payload: String): String =
-        String(Base64.decode(payload, Base64.DEFAULT))
-
-    private fun decodeRot13(payload: String): String =
-        payload.map { c ->
-            when {
-                c in 'a'..'z' -> 'a' + (c - 'a' + 13) % 26
-                c in 'A'..'Z' -> 'A' + (c - 'A' + 13) % 26
-                else -> c
+            val result = if (st.cipherEncodeMode) {
+                FieldCipher.encode(st.cipherFormat ?: CipherFormat.BASE64, raw, st.cipherPassphrase)
+            } else {
+                FieldCipher.decode(raw, st.cipherFormat, st.cipherPassphrase)
             }
-        }.joinToString("")
 
-    private fun decodeMorse(payload: String): String =
-        payload.split(" / ").joinToString(" ") { word ->
-            word.trim().split(" ").filter { it.isNotBlank() }
-                .joinToString("") { MORSE_TABLE[it]?.toString() ?: "?" }
+            _state.update {
+                it.copy(
+                    isDecrypting = false,
+                    cipherOutputText = result.output,
+                    cipherOk = result.success,
+                    // On auto-detect, report back WHICH format matched -- the Operator asked a
+                    // question and the answer is part of the result, not a detail to swallow.
+                    cipherFormat = if (!st.cipherEncodeMode && st.cipherFormat == null) result.format
+                                   else it.cipherFormat,
+                )
+            }
+            addLog(
+                when {
+                    !result.success -> "Cipher operation failed."
+                    st.cipherEncodeMode -> "Payload encoded (${result.format?.label})."
+                    else -> "Decryption matrix resolved (${result.format?.label})."
+                },
+                if (result.success) LogType.INFO else LogType.WARNING,
+            )
         }
+    }
 
     // ---------- system log ----------
 
@@ -284,15 +359,5 @@ class CommsViewModel : ViewModel() {
     companion object {
         private val TIME_FORMAT = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
-        private val MORSE_TABLE: Map<String, Char> = mapOf(
-            ".-" to 'A', "-..." to 'B', "-.-." to 'C', "-.." to 'D', "." to 'E',
-            "..-." to 'F', "--." to 'G', "...." to 'H', ".." to 'I', ".---" to 'J',
-            "-.-" to 'K', ".-.." to 'L', "--" to 'M', "-." to 'N', "---" to 'O',
-            ".--." to 'P', "--.-" to 'Q', ".-." to 'R', "..." to 'S', "-" to 'T',
-            "..-" to 'U', "...-" to 'V', ".--" to 'W', "-..-" to 'X', "-.--" to 'Y',
-            "--.." to 'Z',
-            "-----" to '0', ".----" to '1', "..---" to '2', "...--" to '3', "....-" to '4',
-            "....." to '5', "-...." to '6', "--..." to '7', "---.." to '8', "----." to '9'
-        )
     }
 }

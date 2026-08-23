@@ -964,7 +964,12 @@ fun CameraFeedAndDashboard(
                                                 5.0f -> "5.0m"
                                                 else -> ""
                                             }
-                                            val glyph = if (fd > 5.0f) Glyph.Infinity else null
+                                            // The infinity mark belongs in the VALUE slot, not the
+                                            // top glyph slot: on this scale it IS the reading, the
+                                            // same way "2.0m" is on its neighbours. Passing it as
+                                            // `glyph` put it on the row above the value and gave
+                                            // this tile a shape none of its siblings had.
+                                            val glyph: Glyph? = null
                                             val isSelected = Math.abs(activeFocusDistance - fd) < 0.05f
                                             Box(
                                                 modifier = Modifier
@@ -979,6 +984,7 @@ fun CameraFeedAndDashboard(
                                                     glyph = glyph,
                                                     label = label,
                                                     tint = if (isSelected) Phosphor.Crt else themeColor,
+                                                    labelGlyph = if (fd > 5.0f) Glyph.Infinity else null,
                                                 )
                                             }
                                         }
@@ -1520,17 +1526,41 @@ fun CameraFeedAndDashboard(
  */
 @Composable
 private fun ScaleTile(glyph: Glyph?, label: String, tint: Color, labelGlyph: Glyph? = null) {
-    if (glyph == null && labelGlyph == null) {
-        Text(label, color = tint, fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
-    } else {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (glyph != null) QuantumIcon(glyph, tint, size = 9.dp)
+    /*
+     * Fold 6 round 5 -- the infinity tile was still short, and round 4's fix explains why it only
+     * looked fixed.
+     *
+     * Round 4 gave the far tile a `labelGlyph` so it would "occupy the row the number occupies on
+     * every other tile". That was the right intent and it was never actually enforced: the tiles are
+     * wrap-content boxes in a `weight(1f)` Row with no shared height, so each one sizes to whatever
+     * it contains -- and a drawn 10dp mark is simply shorter than a 7.5sp text LINE BOX, which
+     * carries the font's ascent and descent on top of the glyph itself. So the tile with a drawn
+     * mark shrank, and it was the only one in the row that did. The two-element rhythm was there;
+     * the height was not.
+     *
+     * There were also two DIFFERENT shapes in play, which is what let the rangefinder row hide the
+     * same bug in reverse: a tile with no glyph took an early-return `Text` branch with no Column
+     * and no value row at all, so its infinity tile was TALLER than its siblings rather than
+     * shorter. One shape now, for every tile on both scales.
+     *
+     * The value row is a real slot:
+     *   - an invisible sizer -- a blank line in the EXACT text style a number uses -- so the slot is
+     *     as tall as a printed number at whatever font scale the Operator is running. A hardcoded dp
+     *     would drift the moment system font size changes.
+     *   - `heightIn(min = 12.dp)`, which is above the 10dp mark, so the drawn glyph can never be
+     *     what drives the height.
+     * Both branches therefore resolve to max(line height, 12dp) -- identical by construction, not by
+     * having been eyeballed at one font scale on one device.
+     */
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (glyph != null) QuantumIcon(glyph, tint, size = 9.dp)
+        Box(
+            modifier = Modifier.heightIn(min = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            // Sizer. Transparent, never read, and the reason the slot matches a number's height.
+            Text(" ", color = Color.Transparent, fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
             when {
-                // [labelGlyph] occupies the row the NUMBER occupies on every other tile. The far
-                // subject tile has no distance to print, and leaving it blank made it the one tile
-                // in the row with a single element -- flagged on the Fold 6 as looking unfinished
-                // beside its siblings. A drawn infinity mark fills that row, so the tile keeps the
-                // two-element rhythm and says what it means.
                 labelGlyph != null -> QuantumIcon(labelGlyph, tint, size = 10.dp)
                 label.isNotEmpty() ->
                     Text(label, color = tint, fontSize = 7.5.sp, fontWeight = FontWeight.Bold)

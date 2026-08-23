@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -209,6 +210,12 @@ fun QuantumDialog(
     content: @Composable (() -> Unit)? = null,
     actions: @Composable RowScopeActions.() -> Unit,
 ) {
+    // Hinge awareness comes free to every modal in the OS by living here rather than at each call
+    // site (Fold 6 round 6). A centred dialog is precisely the thing that lands on the crease, and
+    // there is no version of "read this and answer" that works with a fold running through it.
+    // A no-op unless the fold is actually separating.
+    val fold by rememberFoldState()
+
     Box(
         modifier
             .fillMaxSize()
@@ -219,6 +226,7 @@ fun QuantumDialog(
     ) {
         Column(
             Modifier
+                .avoidHinge(fold)
                 .padding(24.dp)
                 .widthIn(max = 420.dp)
                 .background(Phosphor.Crt)

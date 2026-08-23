@@ -3,10 +3,14 @@
 
     <!-- RADIO: broadcast receiver, FM/AM/WX bands + presets + dial + reception meter. Docked into
          the launcher's single APK; no own applicationId/launcher intent-filter; reached only via an
-         internal Intent from the HOME instrument console's RADIO tile. Pure content-receiver: no
-         network permission, no hardware permission — content comes IN, nothing is transmitted or
-         measured out (see docs/future-signal/radio-decoder.md for the deleted decoder feature that
-         used to require INTERNET). -->
+         internal Intent from the HOME instrument console's RADIO tile. Content-receiver: nothing is
+         transmitted or measured out.
+
+         Round 8: it DOES use the network now, because it streams. INTERNET and the location permissions
+         are declared by the app and :nav manifests and merge in here, so this module adds none of
+         its own; the WX band reads LAST-KNOWN position rather than starting a fix, so RADIO never
+         holds the GPS awake. The older note claiming "no network permission" described the state
+         before there was a player at all. -->
 
     <application>
         <activity

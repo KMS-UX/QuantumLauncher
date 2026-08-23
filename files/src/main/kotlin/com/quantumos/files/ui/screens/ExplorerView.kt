@@ -43,6 +43,11 @@ import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.clickable
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 
 /*
  * ExplorerView -- ported from the standalone app's ExplorerView (same domain logic, restyled onto
@@ -173,13 +178,75 @@ fun ExplorerView(
     } else {
         // Directory explorer file-list view.
         Column(modifier = Modifier.fillMaxSize()) {
+            /*
+             * Root selector (round 7). ARCHIVE is the app's own corpus and is always present;
+             * DEVICE is real storage and only exists once the Operator has granted a tree through
+             * the system folder picker.
+             *
+             * MOUNT is deliberately an explicit act rather than something demanded on first launch:
+             * FILES is fully usable on the archive with no permission at all, and asking for access
+             * to someone's storage before showing them anything is how a field tool loses trust.
+             */
+            val deviceGranted by viewModel.deviceRootGranted.collectAsState()
+            val onDevice by viewModel.useDeviceRoot.collectAsState()
+            val treePicker = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocumentTree()
+            ) { uri -> uri?.let { viewModel.onDeviceTreeGranted(it) } }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RootTab("ARCHIVE", !onDevice, primaryColor, dimColor, Modifier.weight(1f)) {
+                    viewModel.setUseDeviceRoot(false)
+                }
+                if (deviceGranted) {
+                    RootTab("DEVICE", onDevice, primaryColor, dimColor, Modifier.weight(1f)) {
+                        viewModel.setUseDeviceRoot(true)
+                    }
+                    // REMOUNT (round 8). Once a tree was granted the picker vanished, so there was
+                    // no way to point FILES at a DIFFERENT folder -- the Operator was stuck with
+                    // whatever they chose first. Offered whenever DEVICE is the active root.
+                    if (onDevice) {
+                        QuantumButton(
+                            "REMOUNT", primaryColor, dimColor, Fonts.ChakraPetch,
+                            emphasis = ButtonEmphasis.SECONDARY,
+                            fontSize = 10.sp,
+                        ) { treePicker.launch(null) }
+                    }
+                } else {
+                    QuantumButton(
+                        "MOUNT DEVICE", primaryColor, dimColor, Fonts.ChakraPetch,
+                        glyph = Glyph.Folder,
+                        fontSize = 10.sp,
+                        modifier = Modifier.weight(1f),
+                    ) { treePicker.launch(null) }
+                }
+            }
+
+            // Real storage can hand back a read-only tree. Say so rather than offering write
+            // controls that fail silently.
+            if (onDevice && !viewModel.activeRootWritable) {
+                Text(
+                    "READ-ONLY GRANT — WRITE CONTROLS DISABLED",
+                    color = Phosphor.Warn,
+                    fontFamily = Fonts.ChakraPetch,
+                    fontSize = 9.sp,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "SECTOR: /QUANTUM$path",
+                    // Was hardcoded "/QUANTUM$path". With two roots the header has to ask the
+                    // backend where it is -- a document URI is not a path and cannot be printed as
+                    // one, and the archive prefix would be an outright lie on the DEVICE root.
+                    text = "SECTOR: " + viewModel.displayPath,
                     fontFamily = Fonts.ChakraPetch,
                     fontSize = 13.sp,
                     color = primaryColor,
@@ -188,7 +255,7 @@ fun ExplorerView(
                     modifier = Modifier.weight(1f)
                 )
 
-                if (path.isNotEmpty()) {
+                if (viewModel.canNavigateUp) {
                     // Was a Material TextButton: ripple, its own 48dp minimum height and its
                     // own content padding, none of which the rest of this header row uses.
                     Box(
@@ -255,6 +322,7 @@ fun ExplorerView(
                     glyph = Glyph.Folder,
                     modifier = Modifier.weight(1f),
                     fontSize = 12.sp,
+                    enabled = viewModel.activeRootWritable,
                     onClick = onNewDirClick,
                 )
                 QuantumButton(
@@ -262,6 +330,7 @@ fun ExplorerView(
                     glyph = Glyph.FileDoc,
                     modifier = Modifier.weight(1f),
                     fontSize = 12.sp,
+                    enabled = viewModel.activeRootWritable,
                     onClick = onNewFileClick,
                 )
             }
@@ -334,5 +403,32 @@ fun FileGridCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun RootTab(
+    label: String,
+    active: Boolean,
+    bright: Color,
+    dim: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier
+            .border(1.dp, if (active) bright else dim, CutCornerShape(4.dp))
+            .background(if (active) bright.copy(alpha = 0.12f) else Color.Transparent)
+            .clickable(indication = null, interactionSource = null) { onClick() }
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            if (active) "[$label]" else label,
+            color = if (active) bright else dim,
+            fontFamily = Fonts.ChakraPetch,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+        )
     }
 }

@@ -70,13 +70,15 @@ object FieldDecoder {
         FieldSignalFormat.UNKNOWN -> FieldDecodeResult(format, "", false)
     }
 
-    private fun decodeRot13(payload: String): String = payload.map { c ->
-        when {
-            c in 'a'..'z' -> 'a' + (c - 'a' + 13) % 26
-            c in 'A'..'Z' -> 'A' + (c - 'A' + 13) % 26
-            else -> c
-        }
-    }.joinToString("")
+    /*
+     * The codecs themselves now live in [FieldCipher] and are called, not copied.
+     *
+     * There were THREE implementations of Base64/ROT13/Morse in this repo: here, in
+     * `CommsViewModel`, and (once encode was needed) about to be a fourth. Same single-source
+     * failure as the phosphor hue and the atom mark. This keeps its own tag parsing and detection
+     * order -- SIGNAL's decode behaviour is unchanged -- and delegates the actual conversion.
+     */
+    private fun decodeRot13(payload: String): String = FieldCipher.rot13(payload)
 
     private fun decodeHex(payload: String): String {
         val clean = payload.replace(Regex("\\s"), "")
@@ -84,28 +86,14 @@ object FieldDecoder {
         return clean.chunked(2).map { it.toInt(16).toChar() }.joinToString("")
     }
 
-    private fun decodeMorse(payload: String): String =
-        payload.trim().split("/").joinToString(" ") { word ->
-            word.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-                .joinToString("") { MORSE_TABLE[it]?.toString() ?: "?" }
-        }
+    private fun decodeMorse(payload: String): String = FieldCipher.decodeMorse(payload)
 
-    // Pure JDK Base64 (java.util, not android.util) — :core carries no Android dependency.
+    // Pure JDK Base64 (java.util, not android.util) -- :core carries no Android dependency.
     private fun decodeBase64(payload: String): String {
         val clean = payload.replace(Regex("\\s"), "")
         return String(java.util.Base64.getDecoder().decode(clean), Charsets.UTF_8)
     }
 
-    private val MORSE_TABLE: Map<String, Char> = mapOf(
-        ".-" to 'A', "-..." to 'B', "-.-." to 'C', "-.." to 'D', "." to 'E',
-        "..-." to 'F', "--." to 'G', "...." to 'H', ".." to 'I', ".---" to 'J',
-        "-.-" to 'K', ".-.." to 'L', "--" to 'M', "-." to 'N', "---" to 'O',
-        ".--." to 'P', "--.-" to 'Q', ".-." to 'R', "..." to 'S', "-" to 'T',
-        "..-" to 'U', "...-" to 'V', ".--" to 'W', "-..-" to 'X', "-.--" to 'Y',
-        "--.." to 'Z', "-----" to '0', ".----" to '1', "..---" to '2', "...--" to '3',
-        "....-" to '4', "....." to '5', "-...." to '6', "--..." to '7',
-        "---.." to '8', "----." to '9'
-    )
 }
 
 /*

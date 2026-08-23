@@ -33,9 +33,12 @@ import java.io.File
  * Model acquisition (see the WEIGHTS screen in the Assistant View):
  *   1. PICK FILE: the system document picker, no adb and no computer required. This is the primary
  *      and documented path.
- *   2. Side-load: push the .litertlm to the app's external files dir under the catalog filename for
- *      the slot you are filling, then tap IMPORT:
+ *   2. Side-load, ADB ONLY: push the .litertlm to the app's external files dir under the catalogue
+ *      filename for the slot you are filling, then tap IMPORT:
  *        adb push gemma-4-e2b-it.litertlm /sdcard/Android/data/com.quantumos.shell/files/
+ *      Note this folder is NOT browsable from an on-device file manager on Android 11+ (scoped
+ *      storage hides an app's own Android/data directory), which is why PICK FILE is listed first
+ *      and why the panel labels this path as adb-only rather than as a peer route.
  *   3. Models live in filesDir/models/ under their OWN names, so several can be installed at once
  *      and switching between them is instant -- no re-import of several GB to go back.
  *   4. They survive app updates (internal storage, not the APK).
@@ -227,9 +230,31 @@ Stay in character at all times. Keep the Operator vital.
 
     fun fileFor(model: QuarkModel): File = File(modelsDir, model.fileName)
 
-    // The side-load drop point for a given slot: writable by adb push with no permission.
-    fun externalImportFileFor(model: QuarkModel): File =
-        File(context.getExternalFilesDir(null), model.fileName)
+    /*
+     * The side-load drop point for a given slot: writable by adb push with no permission.
+     *
+     * `getExternalFilesDir` returns NULL when external storage is not mounted, and `File(null, name)`
+     * does not fail -- it quietly produces a bare RELATIVE path. The import error would then have
+     * told the Operator to push their model to "gemma-4-e2b-it.litertlm", with no directory at all,
+     * which is worse than an error because it reads like an instruction.
+     */
+    fun externalImportFileFor(model: QuarkModel): File? =
+        context.getExternalFilesDir(null)?.let { File(it, model.fileName) }
+
+    /*
+     * The directory half of the above, FOR DISPLAY. Null when external storage is unavailable.
+     *
+     * `absolutePath` returns the resolved mount form, `/storage/emulated/0/Android/data/<pkg>/files`.
+     * That is not pointing anywhere wrong -- `/sdcard` is a symlink to `/storage/emulated/0`, so it
+     * is literally the same directory -- but it is the wrong form to put in front of the Operator
+     * (Fold 6 round 5): half again as long, not what anyone types into an adb command, and
+     * "emulated" reads like a warning in an OS that has a real simulated-capture fallback elsewhere.
+     *
+     * Only the RENDERING changes; the code still opens the resolved path. So this can never send
+     * someone to a directory the import does not actually read.
+     */
+    val externalImportDir: String? get() =
+        context.getExternalFilesDir(null)?.absolutePath?.replace("/storage/emulated/0", "/sdcard")
 
     fun isInstalled(model: QuarkModel): Boolean =
         fileFor(model).let { it.exists() && it.length() > MIN_USABLE_BYTES }
@@ -352,9 +377,17 @@ Stay in character at all times. Keep the Operator vital.
     fun importFromExternal(target: QuarkModel = _activeModel.value) {
         if (isBusy()) return
         val src = externalImportFileFor(target)
+        if (src == null) {
+            _state.value = BrainReadyState.Err(
+                "EXTERNAL STORAGE UNAVAILABLE" + NL + "Use PICK FILE instead."
+            )
+            return
+        }
         if (!src.exists()) {
             _state.value = BrainReadyState.Err(
-                "FILE NOT FOUND AT\n" + src.path + "\nPush the model under that exact name, then retry."
+                "FILE NOT FOUND AT" + NL +
+                    src.path.replace("/storage/emulated/0", "/sdcard") + NL +
+                    "This folder is reachable by adb only. To load from the device itself, " + "use PICK FILE."
             )
             return
         }
@@ -470,5 +503,7 @@ Stay in character at all times. Keep the Operator vital.
         const val MIN_USABLE_BYTES = 1_000_000L
         const val KEY_ACTIVE = "active_model_id"
         const val KEY_CUSTOM_LABEL = "custom_model_label"
+        // Line break for the multi-line status strings the acquisition panel renders.
+        const val NL = "\n"
     }
 }

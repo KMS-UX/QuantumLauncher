@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Cleartext is OFF by default and stays off. This file exists to opt in exactly one host.
+
+    Of the ten stations the Director supplied, nine are HTTPS. One - ifeng - is plain http://, and
+    modern Android blocks cleartext traffic app-wide unless a host is explicitly listed. Without this
+    entry that station fails with a generic connection error and looks like a dead transmitter rather
+    than a policy refusal.
+
+    Scoped to the single host rather than flipping `cleartextTrafficPermitted` on the base config:
+    a blanket opt-in would silently permit unencrypted traffic from every other part of the OS -
+    QUARK's model transfers, NAV's tiles, the weather source - which is a far larger change than
+    "one radio station is http". Adding a station on http means adding its host HERE, deliberately.
+
+    The RADIO UI marks cleartext stations as an unencrypted link so the Operator can see which ones
+    they are.
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">ifeng.com</domain>
+        <!--
+            somafm.com added round 8. Its playlists resolve to http:// ice mounts, which is the
+            likeliest reason the Director's first SomaFM attempt produced no audio at all. The
+            player tries the https upgrade FIRST and only falls back to cleartext if that fails,
+            so this entry is a safety net rather than the normal path - but without it the fallback
+            could not exist, and a station would fail for a reason the Operator cannot see.
+        -->
+        <domain includeSubdomains="true">somafm.com</domain>
+    </domain-config>
+</network-security-config>

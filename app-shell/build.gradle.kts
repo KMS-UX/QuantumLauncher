@@ -45,6 +45,13 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")
 
+    // Foldable posture: WindowInfoTracker / FoldingFeature, for hinge awareness (Fold 6 round 6).
+    // 1.3.0 rather than a newer line: it is the stable release that matches this pinned toolchain
+    // (AGP 8.7.2 / compileSdk 35) and needs no other version to move. THE FIRST NEW DEPENDENCY THIS
+    // PROJECT HAS ADDED IN SEVERAL ROUNDS -- deliberately deferred out of the pre-test round for
+    // exactly that reason, and taken now that the adaptive chrome has passed on hardware.
+    implementation("androidx.window:window:1.3.0")
+
     // SoundEngine's synthesis runs off the main thread.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
