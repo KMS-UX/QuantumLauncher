@@ -201,7 +201,11 @@ fun Modifier.avoidHinge(fold: FoldState): Modifier {
 private fun Modifier.absoluteOffsetDp(x: Dp = 0.dp, y: Dp = 0.dp): Modifier =
     this.then(Modifier.absoluteOffset(x = x, y = y))
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+/*
+ * Shared with LitPanel.kt, which needs the hosting Activity to drive the backlight for a burst.
+ * Internal rather than private: one walk of the ContextWrapper chain for the module, not two.
+ */
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null

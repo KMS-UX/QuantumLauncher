@@ -329,7 +329,38 @@ class FileExplorerViewModel @JvmOverloads constructor(
     fun navigateUp() {
         val parent = backend.parentOf(_currentPath.value) ?: return
         _currentPath.value = parent
+        // A document belongs to the sector it was opened from. Leaving it loaded after moving up
+        // leaves the two-pane layout showing a file that is no longer in the list beside it.
+        selectedFile = null
+        fileContentText = ""
+        isEditingFile = false
         loadFiles()
+    }
+
+    /**
+     * Put the open document down and go back to the sector grid.
+     *
+     * FOUND ON THE FOLD 6 AT CHECKPOINT BETA, and it was a dead end rather than a rough edge. On a
+     * single-pane surface `ExplorerView` is literally `if (selected != null) document else grid`, so
+     * opening a file REPLACED the grid — and the document had EDIT, DECRYPT AI, SAVE and ABORT but
+     * nothing that meant "done". FILES had no BackHandler either (the docking convention hands back
+     * to the Shell), so the system gesture finished the whole Activity and dropped the Operator on
+     * HOME. Every route out of a document left the module entirely.
+     *
+     * Deliberately clears the text as well as the selection: `fileContentText` is the edit buffer,
+     * and leaving the previous file's contents in it means the next open renders stale text for the
+     * instant before the read lands.
+     */
+    fun closeFile() {
+        selectedFile = null
+        fileContentText = ""
+        isEditingFile = false
+    }
+
+    /** Throw away uncommitted edits and go back to reading. The document stays open. */
+    fun abortEdits() {
+        selectedFile?.let { openFile(it) }
+        isEditingFile = false
     }
 
     private fun loadFiles() {

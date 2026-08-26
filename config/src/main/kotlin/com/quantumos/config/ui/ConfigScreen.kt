@@ -14,8 +14,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
@@ -141,6 +143,43 @@ fun ConfigScreen(
             fontSize = 9.sp,
             modifier = Modifier.padding(start = 24.dp)
         )
+
+        /*
+         * SOUND CHECK (Fold 6, Checkpoint beta).
+         *
+         * The palette was reported completely silent while QUARK spoke, and nothing in the OS could
+         * say which of five gates had swallowed the cue. This plays a real cue through the real path
+         * and prints what it found -- the cues setting, Stealth, the device's own volume, and the
+         * engine's last fault. Same discipline as `[ RADIO REPORT ]` and `[ SELF TEST ]` in COMMS,
+         * for the same reason: a subsystem that cannot report its own state is one the Operator has
+         * to guess about.
+         */
+        val soundCtx = LocalContext.current
+        var soundReport by remember { mutableStateOf<String?>(null) }
+        SettingCycleRow(
+            glyph = Glyph.Say,
+            label = "SOUND CHECK",
+            value = "[ RUN ]",
+            color = themeColor,
+            dimColor = themeColorDim,
+            onClick = { soundReport = SoundRuntime.selfTest(soundCtx) }
+        )
+        soundReport?.let { report ->
+            Text(
+                report,
+                color = themeColorDim,
+                fontFamily = Fonts.ChakraPetch,
+                fontSize = 9.sp,
+                modifier = Modifier.padding(start = 24.dp)
+            )
+            Text(
+                "YOU SHOULD HAVE HEARD A TWO-NOTE CONFIRM. IF NOT, THE LINE ABOVE SAYS WHY.",
+                color = themeColorDim,
+                fontFamily = Fonts.ChakraPetch,
+                fontSize = 9.sp,
+                modifier = Modifier.padding(start = 24.dp)
+            )
+        }
 
         SectionRule(themeColorDim)
         SectionHeader("QUARK", themeColor)

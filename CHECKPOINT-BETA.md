@@ -144,3 +144,22 @@ Not defects. Listed so they are not re-reported as such.
 If it is clean, **β is stamped**: tag the commit and archive this document with the results in it.
 
 If it is not, the failures are the only work that happens before it is re-cut. Scope stays frozen.
+
+---
+
+## Round 1 result — 2026-08-24
+
+The Director ran the pass on the Fold 6. **Almost everything passed, the half-open fold behaviour
+included.** Four FAILs, now fixed and awaiting re-verification. Scope stayed frozen on exactly
+these; nothing else was touched.
+
+| § | Item | Reported | Cause |
+|---|------|----------|-------|
+| 3 | FILES | Opening a document had no way back to the directory | The document replaces the grid on one pane, had no CLOSE, and FILES had no `BackHandler` — so the gesture left the module |
+| 5 | QR burst | Would not scan from a stock iPhone camera; scanned fine once photographed and shown on a laptop | The shell's CRT shader was being applied to the burst — a 3px scanline ripple over the binarizer's decision, and corner falloff over three of the four finder patterns |
+| 4 | FIELD NET | Two-way with the laptop succeeded **once** | A single `inFlight` GATT latch with three paths that never released it; once set it stayed set for the session, and `transmit` went on returning true |
+| 6 | Sound palette | Nothing audible except QUARK | Cues played on the **system** stream (a separate, platform-muted slider), with no strong reference to the `AudioTrack` and a `MODE_STATIC` buffer some devices reject — three silent failures stacked |
+
+Full write-up in `BUILD_LOG.md`, 2026-08-24. **Only these four items need re-running** — the
+re-verification steps are in that entry's "resume here", and each is written to fail loudly rather
+than ambiguously, per this document's own rule.

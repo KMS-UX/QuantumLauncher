@@ -107,13 +107,43 @@ class QrBurstTest {
 
     @Test
     fun `codes stay small enough to scan off a screen`() {
-        // Not the format's maximum, deliberately. A version-40 code is ~177 modules across, and on a
-        // phone screen at arm's length those modules fall below what a camera can resolve. This
-        // asserts the sizing choice rather than leaving it as a comment nobody checks.
+        /*
+         * Not the format's maximum, deliberately. A version-40 code is ~177 modules across, and on a
+         * phone screen at arm's length those modules fall below what a camera can resolve. This
+         * asserts the sizing choice rather than leaving it as a comment nobody checks.
+         *
+         * TIGHTENED FROM 101 AFTER THE FOLD 6 BETA PASS. A burst would not scan from a stock iPhone
+         * camera, and while the main cause was the CRT shader over the panel, the byte budget was
+         * the second half of it: 320 bytes per code landed on a 69-module symbol, and 101 was a
+         * ceiling loose enough to have let that through without comment. 57 is version 10 -- above
+         * where the current 160-byte budget lands, with room for the header to grow, and below the
+         * density that failed on hardware. A bound only does its job if the real value is near it.
+         */
         val long = "x".repeat(3000)
         QrBurst.plan(FieldTransmission("HQ-6", long)).forEach {
-            assertTrue(it.size <= 101, "code is ${it.size} modules across, too dense to scan easily")
+            assertTrue(it.size <= 57, "code is ${it.size} modules across, too dense to scan easily")
         }
+    }
+
+    @Test
+    fun `every frame of a long CJK burst still decodes at the tightened budget`() {
+        /*
+         * The budget change is a change to the CHUNKER's input, and the chunker splits on UTF-8
+         * bytes. A smaller budget means more chunks and more chances to split near a multi-byte
+         * boundary, so the burst is re-proven by DECODING every frame and reassembling -- the
+         * standing rule for anything machine-read -- rather than by counting frames.
+         */
+        val long = "北嶺確認、車両二台、西へ移動中。".repeat(12)
+        val frames = QrBurst.plan(FieldTransmission("HQ-6", long))
+        assertTrue(frames.size > 1, "the fixture is too short to exercise multi-frame reassembly")
+
+        val r = FieldLinkReassembler()
+        var received: LinkEvent? = null
+        frames.forEach {
+            val e = r.accept("QR", decode(it), 1_000L)
+            if (e is LinkEvent.Received) received = e
+        }
+        assertEquals(LinkEvent.Received(FieldTransmission("HQ-6", long)), received)
     }
 
     @Test

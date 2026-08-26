@@ -123,6 +123,9 @@ fun ExplorerView(
                         primaryColor = primaryColor,
                         dimColor = dimColor,
                         onDecryptRequested = onDecryptRequested,
+                        // Two panes: the grid is already beside the document, so CLOSE would only
+                        // empty half the screen. The way out is to pick another entry.
+                        showClose = false,
                     )
                 } else {
                     // An empty pane is a question the Operator cannot answer -- "is this broken, or
@@ -158,6 +161,8 @@ fun ExplorerView(
             primaryColor = primaryColor,
             dimColor = dimColor,
             onDecryptRequested = onDecryptRequested,
+            // Single pane: the document REPLACED the grid, so this is the only way back to it.
+            showClose = true,
         )
     } else {
         SectorPane(
@@ -180,6 +185,7 @@ private fun DocumentPane(
     primaryColor: Color,
     dimColor: Color,
     onDecryptRequested: () -> Unit,
+    showClose: Boolean,
 ) {
 
     // Detailed document viewer/editor mode.
@@ -203,6 +209,23 @@ private fun DocumentPane(
             // the OS, and the house language is border-and-ground everywhere else.
             Row {
                 if (!viewModel.isEditingFile) {
+                    /*
+                     * CLOSE — the way back to the sector (Fold 6, Checkpoint beta).
+                     *
+                     * This row had EDIT, DECRYPT AI, SAVE and ABORT and nothing that meant "done".
+                     * On one pane the document replaces the grid, so an Operator who opened a file
+                     * had no route back to the directory at all: the back gesture went past FILES
+                     * and finished the Activity onto HOME. Reads as UP's sibling and uses the same
+                     * Back glyph, because it is the same idea one level down.
+                     */
+                    if (showClose) {
+                        QuantumButton(
+                            "CLOSE", primaryColor, dimColor, Fonts.ChakraPetch,
+                            glyph = Glyph.Back,
+                            emphasis = ButtonEmphasis.SECONDARY,
+                        ) { viewModel.closeFile() }
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
                     QuantumButton(
                         "EDIT", primaryColor, dimColor, Fonts.ChakraPetch,
                     ) { viewModel.isEditingFile = true }
@@ -226,10 +249,7 @@ private fun DocumentPane(
                     QuantumButton(
                         "ABORT", primaryColor, dimColor, Fonts.ChakraPetch,
                         emphasis = ButtonEmphasis.SECONDARY,
-                    ) {
-                        viewModel.openFile(currentSelected) // Reload.
-                        viewModel.isEditingFile = false
-                    }
+                    ) { viewModel.abortEdits() }
                 }
             }
         }

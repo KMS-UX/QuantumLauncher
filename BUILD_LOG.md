@@ -3039,3 +3039,196 @@ or significant change, without waiting to be asked.
 
 **Resume here:** `art/quark-avatar/PRODUCTION_LOG.md` → "▶ RESUME HERE — next session". Nothing
 committed; the Director commits personally.
+
+---
+
+## 2026-08-24 — Checkpoint β, first three failures
+
+The Director sideloaded the release build and ran the pass. **Almost everything held**, the
+half-open fold behaviour included. Three items came back, and scope stays frozen on exactly those.
+
+### 1. FILES — a document was a dead end (β §3)
+
+*Reported:* "after opening a document in FILES, could not back to the directory."
+
+Exactly right, and it was structural rather than a missing button. `ExplorerView` is
+`if (selected != null) document else grid`, so on a single pane the document **replaces** the sector
+grid — and the document's action row had EDIT, DECRYPT AI, SAVE and ABORT and nothing that meant
+*done*. FILES also had no `BackHandler`: the docking convention says the Shell owns back, which is
+right for a module with one screen and wrong for one with four channels, three modals, a directory
+tree and a viewer. So the system gesture finished the Activity and dropped the Operator on HOME.
+Every route out of a document left the module.
+
+Two fixes, both in FILES:
+
+* **A `CLOSE` control** in the document header, on the single-pane branch only — in two panes the
+  grid is already beside the document and CLOSE would just empty half the screen. Same `Back` glyph
+  as the sector header's UP, because it is the same idea one level down.
+* **One `BackHandler` for the whole module**, in `FilesScreen` — modal → editor → document → sector
+  → channel, and then it falls **through**, so at the archive root with nothing open the Shell's
+  behaviour is untouched and the way out of FILES is still the way out of FILES. Deliberately one
+  handler rather than one per screen: Compose dispatches to the most recently registered enabled
+  handler, so nested handlers make priority a question about composition order — the kind of thing
+  that works until someone adds a screen.
+
+`navigateUp()` now clears the open document too; in two panes it was leaving a file on screen that
+was no longer in the list beside it. ABORT and back both call one `abortEdits()` so they cannot
+drift apart.
+
+### 2. QR BURST — the shell was eating the code (β §5)
+
+*Reported:* the burst could not be read by an iPhone; photographed, shared to the laptop and scanned
+from the Fold, the text came through correctly.
+
+**That report is the diagnosis.** The encoder, the chunker, the quiet zone, the module grid and the
+payload were all provably fine — they survived a round trip through a camera. What differed was the
+glass. Everything inside `QuantumOSLayoutShell` goes through `crtShader()`, and the burst was no
+exception:
+
+* the scanline term is a **3-pixel-period brightness ripple**, laid directly across the light/dark
+  decision a decoder's binarizer exists to make;
+* the CRT falloff takes the white ground to roughly **57% at the corners** — where three of a QR's
+  four finder patterns live, and finder patterns are what a camera locks onto first.
+
+Neither is a shader bug. The shader is doing what the house style asks. The bug was applying it to
+the one surface in this OS whose job is to be read by a **machine** — which is the same reasoning
+`QrBurstView` had already written down for drawing the code dark-on-light, arriving one layer up and
+unnoticed because it lived in a different file.
+
+New `LitPanel.kt` in `:app-shell`: a surface can declare itself a lit panel, which suspends the CRT
+treatment (both the AGSL path and the cheap overlay) and drives the backlight to full for exactly as
+long as it is up, restoring both on dispose. A depth **count**, not a flag, so overlapping lit
+surfaces cannot switch the tube back on underneath each other. A process-wide runtime rather than a
+CompositionLocal for the same reason as `PhosphorHueRuntime` — the shader is applied *above* the
+burst in the tree and a local only travels down.
+
+Second, smaller half: **`BYTES_PER_CODE` 320 → 160.** At correction level M, 320 bytes lands on a
+version-13 symbol, 69 modules across — about eleven screen pixels per module on the cover display,
+which a dedicated scanner app resolves and the stock camera this feature exists for finds marginal.
+160 lands near version 8, 49 across: half again the module size for one extra frame on a typical
+message. The stated principle was always "speed of scanning beats fewer codes"; the number had just
+never been chosen against a real camera. The existing "codes stay small enough to scan" bound was
+101 — loose enough to have let 69 through silently — and is now 57. A bound only works if the real
+value is near it. New test decodes every frame of a long CJK burst and reassembles it at the new
+budget, rather than counting frames.
+
+### 3. FIELD NET — why two-way worked exactly once (β §4)
+
+*Reported:* "the two-way communication between laptop and Fold 6 succeeded once only."
+
+**Once**, not never. Never is a wiring bug; once is a latch. It was a latch.
+
+`FieldNetRadio` serialises GATT operations behind a single `inFlight` flag, set when an operation is
+issued and cleared by that operation's completion callback. Three separate ways existed for a
+completion callback never to arrive, and each left the flag set **for the rest of the session**: the
+queue kept accepting frames, never drained, and `transmit` kept returning true. Net open, peer
+linked, nothing moves — the exact silent failure that class's own header calls the enemy here more
+than anywhere.
+
+1. **Disconnect mid-operation.** A notify in flight to a peer that walks away never gets
+   `onNotificationSent`. The queue's own comment claimed "drain is also kicked on disconnect".
+   **Nothing in either `onConnectionStateChange` ever called it.** Documented and never written,
+   which is worse than absent — it stopped anyone looking.
+2. **Discovery bypassed the queue and completed through it.** `onServicesDiscovered` fired
+   `writeDescriptor` and `readCharacteristic` back to back, directly; BLE allows one outstanding
+   operation per connection, so the read was refused silently — which is why a peer could sit on the
+   pending-callsign ellipsis. Then `onDescriptorWrite` called `operationComplete()` for an operation
+   the queue never issued, releasing whatever *was* in flight and putting the next frame out on top
+   of it. Two bugs pointing opposite ways: an op that never completes, and a completion with no op.
+3. **An early return before releasing.** `onCharacteristicRead` returned on a non-callsign read or a
+   non-success status without clearing the flag.
+
+Every GATT operation now goes through the queue — MTU request, service discovery, descriptor write,
+callsign read, notify, write — so *issued* and *completed* are the same set; every completion path
+releases exactly once; disconnect drains. Plus a **tokened watchdog**: an operation still
+outstanding after 5 s releases itself and says so in the log. Not a substitute for the other three —
+an admission that a radio's liveness cannot be proven from inside the radio.
+
+Underneath that, **the radio now has one owning thread.** `pending`, `inFlight`, `subscribers`,
+`clients` and `mtus` are plain unsynchronised collections, GATT callbacks arrive on a binder thread,
+and `transmit` is called from the UI. Iterating `subscribers` while the stack adds one is a
+`ConcurrentModificationException` in the middle of a transmission, and a flag written on one thread
+is not guaranteed to be *seen* on another at all — a second, subtler way to wedge the same way.
+Every callback body is posted to the main looper before it touches anything. A lock would have made
+the state safe and left the ordering between a disconnect and an in-flight completion undefined, and
+ordering is what matters here. `ingest` moved with it: it mutates the reassembler from two binder
+callbacks, and its `onReceive` contract says main thread and was not.
+
+`[ RADIO REPORT ]` now ends with `FRAME IN FLIGHT` / `QUEUE CLEAR`, so a stall is something the
+Operator can **see** rather than infer. The report exists because the last readout could not
+distinguish its own states; the latch that caused this was invisible to it.
+
+### 4. SOUND PALETTE — the whole bank was inaudible (β §6, and §1's select clunk)
+
+*Reported:* "could not hear a sound apart from QUARK."
+
+**That last clause is the diagnosis.** QUARK's voice is the one audio path in this OS that does not
+go through `SoundEngine` — it goes through `SherpaKokoroVoiceEngine.playBlocking`, and it works on
+that hardware. So the question was never whether the device makes sound; it was what those two paths
+do differently. Three things, and any one alone produces silence:
+
+1. **The stream.** The palette asked for `USAGE_ASSISTANCE_SONIFICATION` — the "UI feedback" usage,
+   which routes to the **system** stream. On One UI that is a separate slider from media and is
+   silenced outright by the platform's own touch-sounds setting, which has nothing to do with this
+   app and which an Operator has no reason to connect to it. QUARK asks for `USAGE_ASSISTANT` and is
+   audible. The palette now asks for the same thing: one stream for the whole unit, on the slider
+   the Operator already has up to hear her — and the better fiction, since a field unit has one
+   voice rather than a voice and a beeper.
+2. **Nothing held the track.** `AudioTrack` was a local variable, and after `play()` returned the
+   only reference to it went out of scope. A collection during the fourteen milliseconds of a
+   `REEL_DETENT` releases the native track underneath the sound. The marker listener does not help —
+   the track holds the listener, not the reverse.
+3. **`MODE_STATIC` with an undersized buffer.** A static track is built with the buffer it will play,
+   and the shortest cues here are a few hundred bytes, below what some devices accept. That path
+   ended in `state != STATE_INITIALIZED` and a bare `return`: no log, no fault, indistinguishable
+   from a cue that played perfectly into a muted stream.
+
+Playback is now the voice engine's path, deliberately, **because that path is proven on this
+hardware**: builder, streaming transfer, a buffer at least the platform minimum, a strong reference
+held for the duration (a set, not a slot — cues overlap), and a wait on `playbackHeadPosition` before
+`stop()`, which on a streaming track discards anything not yet rendered.
+
+**And a way to tell next time.** Between the tap and the speaker sat five independent gates — the
+cues setting, Stealth, the synthesiser, `AudioTrack`, and the device's own volume — and *not one was
+observable*. Every one looks identical from outside. `CONFIG → SOUND CHECK` now plays a real cue
+through the real path and prints what it found, including the device volume, which is the half that
+lives outside the app entirely. Same discipline as `[ RADIO REPORT ]`, arrived at the same way.
+
+**Flagged, not fixed — scope is frozen.** `AUDIO`, `CAM/OPTICS`, `RADIO` and `SIGNAL` still make
+**zero** cue calls between them. `SoundRuntime`'s own header describes an audit that found exactly
+this and says it was wired; four modules were missed. With the engine dead, every module sounded the
+same, so the β pass could not have caught it — and it cannot be judged until the engine is confirmed
+working on hardware. It belongs in the pass after this one, as coverage work, not in β.
+
+### State
+
+**303 unit tests, 0 failures** (302 + the new burst-decode test). Debug APK built for the Fold 6.
+Nothing committed — the Director commits personally.
+
+**None of the four is verified on hardware**, and three of them cannot be: the QR fix is a claim
+about what a camera resolves, the field-net fix is about a stack that only misbehaves on a real
+radio, and audio output has no unit test at all. That is the whole point of the next pass — and why
+the sound fix ships with a readout rather than on its own.
+
+**Resume here — re-run the four failed β items, nothing else:**
+
+* **FILES §3.** Open a document on the cover screen. `CLOSE` returns to the sector; so does the back
+  gesture. Back again goes UP a sector; at the archive root it leaves FILES. Open a modal and press
+  back — it should answer the modal, not leave. Half-open: both panes, and back walks the tree.
+* **QR burst §5.** The panel should visibly **brighten and lose its scanlines** when the burst opens
+  and go back to normal on CLOSE — if it does not, the lit panel is not engaging and nothing else
+  about this fix matters. Then scan it with the **iPhone's stock camera**, which is the actual test.
+  A long CJK line should now be more frames than before; scan each in order.
+* **FIELD NET §4.** `python tools/fieldnet_peer.py`, then type **back and forth repeatedly** — the
+  old defect survived the first exchange, so a single successful round trip proves nothing. Walk the
+  laptop out of range mid-message and back: the log should say the queue was released, and the next
+  transmission should go. `[ RADIO REPORT ]` should read `QUEUE CLEAR` at rest.
+* **SOUND §6.** Before anything else, `CONFIG → SOUND CHECK` — it plays a confirm and prints the
+  five gates. If that is audible, tap around: the channel strip should clunk, buttons should click,
+  toggling ON should differ from OFF. Then `SOUND CUES: SILENT` should stop all of it **without**
+  entering Stealth, and Stealth should mute everything except its own two transition cues. Note that
+  cues now share **QUARK's volume slider**, not the system one — if she is audible and they are not,
+  the sound check line is the thing to send back.
+
+Everything else in `CHECKPOINT-BETA.md` passed and does not need re-running unless something above
+touches it.

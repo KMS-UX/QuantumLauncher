@@ -172,16 +172,26 @@ half4 main(float2 coord) {
 """
 
 fun Modifier.crtShader(): Modifier = composed {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return@composed this.crtOverlay()
+    // A LIT PANEL SUSPENDS THE TUBE. The burst surface has to be read by a camera, and the scanline
+    // ripple and the corner falloff are measured noise laid across exactly the decision a decoder's
+    // binarizer is making. See LitPanel.kt for the Fold 6 finding this comes from.
+    val lit = CrtSuppression.suppressed
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        return@composed if (lit) this else this.crtOverlay()
+    }
     val shader = remember { runCatching { RuntimeShader(CRT_AGSL_SHADER) }.getOrNull() }
-        ?: return@composed this.crtOverlay()   // compilation failed → cheap fallback (safety net)
+        ?: return@composed if (lit) this else this.crtOverlay()   // compile failed → cheap fallback
     var size by remember { mutableStateOf(IntSize.Zero) }
     this
         .onSizeChanged { size = it }
         .graphicsLayer {
-            if (size.width > 0 && size.height > 0) {
+            // Null rather than a second modifier chain: the layer stays, only the effect lifts, so
+            // suppressing the tube cannot restructure the layout under a surface that is on screen.
+            renderEffect = if (lit || size.width <= 0 || size.height <= 0) {
+                null
+            } else {
                 shader.setFloatUniform("resolution", size.width.toFloat(), size.height.toFloat())
-                renderEffect = RenderEffect
+                RenderEffect
                     .createRuntimeShaderEffect(shader, "content")
                     .asComposeRenderEffect()
             }
@@ -193,6 +203,9 @@ fun Modifier.crtShader(): Modifier = composed {
 // can't capture.
 fun Modifier.crtOverlay(): Modifier = drawWithContent {
     drawContent()
+    // Same lit-panel exemption as the shader path. Read inside the draw scope so a change
+    // invalidates the draw rather than needing a recomposition.
+    if (CrtSuppression.suppressed) return@drawWithContent
     val gap = 3.dp.toPx()
     var y = 0f
     while (y < size.height) {

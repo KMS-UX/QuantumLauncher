@@ -1,5 +1,6 @@
 package com.quantumos.files.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +17,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,6 +29,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.quantumos.appshell.Fonts
+import com.quantumos.appshell.rememberFoldState
+import com.quantumos.appshell.rememberPaneSplit
 import com.quantumos.appshell.Glyph
 import com.quantumos.appshell.Phosphor
 import com.quantumos.appshell.QuantumIcon
@@ -70,6 +74,64 @@ fun FilesScreen(
     var inputDirName by remember { mutableStateOf("") }
     var inputFileName by remember { mutableStateOf("") }
     var inputFileContent by remember { mutableStateOf("") }
+
+    /*
+     * BACK, AND WHY IT HAD TO BE HERE (Fold 6, Checkpoint beta).
+     *
+     * The docking convention says a docked module adds no BackHandler -- the Shell owns back, the
+     * gesture finishes the Activity and the still-live launcher is underneath on HOME. That is right
+     * for a module with ONE screen. FILES is not one: it has four channels, three modals, a
+     * directory tree it walks into, and a document viewer that REPLACES the grid on a single pane.
+     * With no handler, every one of those depths shared the same exit -- the whole module -- and the
+     * Director found the sharpest case first: open a document, and there is no way back to the
+     * directory it came from.
+     *
+     * ONE handler for the whole module rather than one per screen. Compose dispatches to the most
+     * recently registered enabled handler, which makes several nested handlers a priority question
+     * answered by composition order -- exactly the kind of thing that works until a screen is added.
+     * This is the only place that can see all four depths at once, so the routing is written out
+     * where it can be read.
+     *
+     * The last rung deliberately falls THROUGH: at the archive root, on EXPLORER, with nothing open,
+     * back is disabled and the Shell's behaviour is untouched. The way out of FILES is still the way
+     * out of FILES.
+     */
+    val fold by rememberFoldState()
+    val split = rememberPaneSplit(fold)
+    // `canNavigateUp` is a plain getter over a StateFlow, so it cannot invalidate anything by
+    // itself. Collecting the path here is what makes this handler recompose when the Operator walks
+    // into a sub-sector -- the value is unused; the SUBSCRIPTION is the point.
+    @Suppress("UNUSED_VARIABLE")
+    val currentPath by viewModel.currentPath.collectAsState()
+    val dialogUp = showNewDirDialog || showNewFileDialog || showDeleteConfirmDialog
+    val onExplorer = activeChannel == FileChannel.EXPLORER
+    // With two panes the grid is on screen beside the document, so back means "go up a sector",
+    // not "close the thing you can still see".
+    val documentBlocksTheGrid = onExplorer && viewModel.selectedFile != null && !split.isDual
+    val canUp = onExplorer && viewModel.canNavigateUp
+
+    BackHandler(
+        enabled = dialogUp || (onExplorer && viewModel.isEditingFile) ||
+            documentBlocksTheGrid || canUp || !onExplorer
+    ) {
+        when {
+            // Innermost first. A modal is a question; back answers it "no".
+            dialogUp -> {
+                showNewDirDialog = false
+                showNewFileDialog = false
+                showDeleteConfirmDialog = false
+                pendingDeleteFile = null
+            }
+            // Editing is a deeper state than viewing: leave the editor, keep the document open.
+            // Same call the ABORT control makes, so the two cannot drift apart.
+            onExplorer && viewModel.isEditingFile -> viewModel.abortEdits()
+            documentBlocksTheGrid -> viewModel.closeFile()
+            canUp -> viewModel.navigateUp()
+            // A side channel returns to the explorer rather than out of the module -- the same
+            // shape as backing out of the document, one level up.
+            else -> activeChannel = FileChannel.EXPLORER
+        }
+    }
 
     // Box, not a bare Column: the dialogs below are IN-TREE overlays now rather than Material
     // AlertDialogs, and an overlay declared as a sibling of a Column would be laid out in the column

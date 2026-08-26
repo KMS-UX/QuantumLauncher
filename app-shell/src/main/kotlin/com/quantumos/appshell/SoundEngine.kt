@@ -2,7 +2,6 @@ package com.quantumos.appshell
 
 import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioTrack
 import com.quantumos.core.SoundCue
 import kotlinx.coroutines.CoroutineScope
@@ -38,16 +37,45 @@ import kotlin.random.Random
  * before. Every docked module gains sound, not just the avatar.
  */
 class SoundEngine {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // IO, not Default. `blast` now waits for the hardware to actually render the cue (see its
+    // comment), and parking a Default worker -- there are only as many as there are cores -- behind
+    // a 300ms tone is how a burst of cues starves everything else that dispatcher is for.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * What the last playback attempt did, for the CONFIG sound check.
+     *
+     * Audio output cannot be unit-tested and could not be verified off-device: the Director reported
+     * the whole palette silent while QUARK spoke normally, and there was nothing anywhere in the
+     * system that could tell "the cue never fired" from "the cue played into a muted stream". This
+     * is the smallest thing that distinguishes them.
+     */
+    @Volatile
+    var lastFault: String? = null
+        private set
+
+    @Volatile
+    var lastPlayed: String? = null
+        private set
 
     // gain (0..1, default full): Launcher Restructure Phase 2 — the gear-reel's detent click scales
     // its own loudness with spin speed (ratchet feel, Build Brief §Phase 2). Every other call site
     // keeps the default and is unaffected.
     fun play(token: String, stealth: Boolean, gain: Float = 1f) {
-        if (stealth && token != SoundCue.STEALTH_DOWN && token != SoundCue.STEALTH_UP) return
+        if (stealth && token != SoundCue.STEALTH_DOWN && token != SoundCue.STEALTH_UP) {
+            lastFault = "GATED BY STEALTH"
+            return
+        }
         scope.launch {
-            val samples = runCatching { synth(token) }.getOrNull() ?: return@launch
+            val samples = runCatching { synth(token) }.getOrNull()
+            if (samples == null) {
+                // An unknown token is a wiring mistake, not a quiet room. It used to vanish here.
+                lastFault = "NO RECIPE FOR TOKEN $token"
+                return@launch
+            }
             runCatching { blast(applyGain(samples, gain)) }
+                .onSuccess { lastPlayed = token }
+                .onFailure { lastFault = "PLAYBACK THREW: ${it.javaClass.simpleName}" }
         }
     }
 
@@ -150,35 +178,121 @@ class SoundEngine {
         else -> 300
     }
 
-    // ---------- playback ----------
+    /*
+     * ---------- playback ----------
+     *
+     * REBUILT AT CHECKPOINT BETA. The Director reported the entire sound palette inaudible on the
+     * Fold 6 -- "could not hear a sound apart from QUARK" -- which is the most useful shape a report
+     * of this kind can have, because QUARK's voice is the one audio path in this OS that is
+     * DIFFERENT. Everything else went through the code below; her voice goes through
+     * `SherpaKokoroVoiceEngine.playBlocking`, which works on that hardware. So the question was
+     * never "does this device make sound", it was "what do those two do differently". Three things,
+     * and any one of them is enough to produce silence:
+     *
+     * 1. **The stream.** `USAGE_ASSISTANCE_SONIFICATION` is the "UI feedback" usage and it routes to
+     *    the SYSTEM stream. On One UI the system stream is a separate slider from media, and it is
+     *    silenced outright by the platform's own touch-sounds setting -- a setting that has nothing
+     *    to do with this app and that the Operator has no reason to associate with it. QUARK asks for
+     *    `USAGE_ASSISTANT` and is audible. The palette now asks for the same thing: ONE stream for
+     *    the whole unit, on the slider the Operator is already holding down to hear her. That is also
+     *    the better fiction -- a field unit has one voice, not a voice and a beeper.
+     *
+     * 2. **Nothing held the track.** `track` was a local, and after `play()` returned the only thing
+     *    referencing it was the JVM's own stack frame, which then went away. A collection during the
+     *    fourteen milliseconds of a REEL_DETENT releases the native track underneath the sound. The
+     *    marker listener does not help: the track holds the listener, not the other way round.
+     *
+     * 3. **MODE_STATIC with an undersized buffer.** A static track is created with the buffer it will
+     *    play, and the shortest cues here are a few hundred bytes -- below what some devices will
+     *    accept. That path ended in `state != STATE_INITIALIZED` and a bare `return`: no log, no
+     *    fault, no difference from a cue that played perfectly into a muted stream.
+     *
+     * So this is now the voice engine's path, deliberately, because that path is PROVEN ON THIS
+     * HARDWARE: builder, streaming transfer, a buffer at least as big as the platform minimum, a
+     * strong reference for the duration, and a wait for the playback head to actually reach the end
+     * before the track is stopped -- `stop()` on a streaming track discards whatever has not been
+     * rendered, so returning early truncates the cue to nothing.
+     *
+     * Every failure path writes [lastFault]. A silent cue must be able to say WHY it was silent;
+     * that is the whole lesson of this project's last four hardware passes.
+     */
     private fun blast(samples: ShortArray) {
         if (samples.isEmpty()) return
-        val track = AudioTrack(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build(),
-            AudioFormat.Builder()
-                .setSampleRate(SR)
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                .build(),
-            samples.size * 2,
-            AudioTrack.MODE_STATIC,
-            AudioManager.AUDIO_SESSION_ID_GENERATE
-        )
+
+        val minBuf = AudioTrack
+            .getMinBufferSize(SR, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            .coerceAtLeast(samples.size * 2)
+
+        val track = runCatching {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        // Same usage QUARK's voice uses, for the reason in the comment above.
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(SR)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(minBuf)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        }.getOrElse {
+            lastFault = "AUDIOTRACK REFUSED TO BUILD (${it.javaClass.simpleName})"
+            return
+        }
+
         if (track.state != AudioTrack.STATE_INITIALIZED) {
+            lastFault = "AUDIOTRACK WOULD NOT INITIALISE"
             runCatching { track.release() }
             return
         }
-        track.write(samples, 0, samples.size)
-        track.setNotificationMarkerPosition(samples.size)
-        track.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
-            override fun onMarkerReached(t: AudioTrack?) { runCatching { t?.stop(); t?.release() } }
-            override fun onPeriodicNotification(t: AudioTrack?) {}
-        })
-        track.play()
+
+        // The strong reference that was missing. Held until the cue has finished rendering.
+        held.add(track)
+        try {
+            track.play()
+            var off = 0
+            while (off < samples.size) {
+                val n = track.write(samples, off, samples.size - off)
+                if (n <= 0) {
+                    lastFault = "AUDIOTRACK REFUSED THE BUFFER (write returned $n)"
+                    break
+                }
+                off += n
+            }
+            // Frames actually rendered, not bytes accepted. Mono, so frames == samples.
+            val deadline = System.currentTimeMillis() + (samples.size * 1000L / SR) + DRAIN_GRACE_MS
+            while (track.playbackHeadPosition < off && System.currentTimeMillis() < deadline) {
+                Thread.sleep(4)
+            }
+            if (off > 0 && track.playbackHeadPosition <= 0) {
+                // Accepted the buffer and rendered nothing. The signature of a muted or unroutable
+                // stream, which is precisely the case that used to be indistinguishable from success.
+                lastFault = "WROTE $off FRAMES, RENDERED NONE — STREAM MUTED OR UNROUTABLE"
+            } else {
+                lastFault = null
+            }
+        } finally {
+            runCatching { track.stop() }
+            runCatching { track.release() }
+            held.remove(track)
+        }
     }
+
+    /**
+     * See [blast]. Nothing reads this; existing is its entire job.
+     *
+     * A SET rather than one field, because cues overlap -- a confirm landing on top of a click is
+     * ordinary -- and a single slot would have the second cue evict the first one's only reference,
+     * which is the bug this exists to prevent, reintroduced by the fix for it.
+     */
+    private val held = java.util.Collections.synchronizedSet(mutableSetOf<AudioTrack>())
 
     // ---------- synthesis primitives ----------
     private enum class Wave { SINE, SQUARE, SAW, NOISE }
@@ -233,5 +347,14 @@ class SoundEngine {
 
     companion object {
         private const val SR = 22050
+
+        /**
+         * Slack on top of a cue's own length before the drain loop gives up.
+         *
+         * Not tuned to anything: it is a backstop against a device that never reports its playback
+         * head moving, and the cost of it being wrong is a thread parked for a fraction of a second
+         * on the IO dispatcher.
+         */
+        private const val DRAIN_GRACE_MS = 400L
     }
 }

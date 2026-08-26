@@ -1,6 +1,8 @@
 package com.quantumos.appshell
 
 import android.content.Context
+import android.media.AudioManager
+import com.quantumos.core.SoundCue
 
 /*
  * The one place a cue gets played.
@@ -66,5 +68,45 @@ object SoundRuntime {
         if (!cuesEnabled) return
         val stealth = QuantumStateRuntime.masterState.value.environment.isStealthMode
         engine.play(cue, stealth, gain)
+    }
+
+    /**
+     * Play a known cue and report what happened, in one line.
+     *
+     * WHY THIS EXISTS. At Checkpoint beta the Director reported the whole palette silent while QUARK
+     * spoke normally. Between the tap and the speaker there are five independent places a cue can
+     * die -- the cues setting, Stealth, the synthesiser, `AudioTrack`, and the device's own volume
+     * for the stream we asked for -- and NOT ONE of them was observable. Every single one looks
+     * identical from outside: nothing happens. This project has now been bitten by that exact shape
+     * in the radio, in the weather feed, in SAF and here, and the standing answer is the same each
+     * time: a subsystem must be able to say why it is doing nothing.
+     *
+     * Deliberately plays a real cue through the real path rather than testing the parts. A report
+     * that says every component is fine while the Operator hears nothing is the failure mode this
+     * is meant to end, not reproduce.
+     */
+    fun selfTest(context: Context): String {
+        val parts = mutableListOf<String>()
+        parts += if (cuesEnabled) "CUES ENABLED" else "CUES SILENT"
+        val stealth = QuantumStateRuntime.masterState.value.environment.isStealthMode
+        parts += if (stealth) "STEALTH ENGAGED" else "STEALTH CLEAR"
+
+        // The device's own volume for the stream the palette asks for. This is the half that lives
+        // OUTSIDE the app, and it was invisible: a perfectly working engine playing into a slider at
+        // zero produces exactly the report the Director sent.
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am != null) {
+            val vol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            parts += "VOLUME $vol/$maxVol"
+            if (vol == 0) parts += "DEVICE VOLUME IS ZERO"
+        }
+
+        play(SoundCue.CONFIRM_GRANTED)
+        // Read after the attempt. `play` is asynchronous, so a fault raised by the playback itself
+        // lands on the NEXT check -- said plainly rather than papered over with a sleep that would
+        // block the UI thread to make a readout look tidier.
+        parts += engine.lastFault?.let { "LAST FAULT: $it" } ?: "NO FAULT REPORTED"
+        return parts.joinToString(" \u00b7 ")
     }
 }

@@ -2378,10 +2378,633 @@ Sequencing note worth keeping: the Director asked for all four items including �
 
 ---
 
+## Phase 40 — Hunyuan3D pilot: the geometry is reachable, and the aspect ratio was the whole game
+
+Director, parallel to the beta retest: "what about a pilot study = experiment into pushing QUARK's
+rendering? I have Hunyuan pipeline installed on ComfyUI now." Director's two calls up front: run it
+as an **authoring** experiment with ship-3D held behind the result, source it from the reference
+folder ("the very first blender models were too far from the par"), and allow **one tuning pass**.
+
+### What is actually installed, checked rather than assumed
+
+Probed `127.0.0.1:8188/object_info`. The Hunyuan video and image nodes are present but are ComfyUI
+core stubs with **no checkpoints behind them**; the only Hunyuan weights on disk are
+`hunyuan_3d_v2.1.safetensors`. So the capability is image-to-3D and nothing else, and this pilot is
+concretely about reconstruction.
+
+**Geometry only.** There is no local texture stage. The texture nodes that do exist
+(`Tencent3DTextureEditNode`, `MeshyTextureNode`, `TripoTextureNode`) are **paid cloud API nodes that
+would upload the Director's unreleased character art to a third party** — a decision for the
+Director, not a step in a script, and not taken.
+
+### What this pilot is NOT
+
+Era 2 closed reconstruction, and the reason is one no better reconstructor touches: the presentation
+is a projection housing, front-on, static at rest, and "never needs a viewing angle the plate does
+not already contain". That decision still stands. **Nothing here ships.** No mesh in the APK, no 3D
+renderer, `SceneView` and its 24.98 MB stay deleted.
+
+What it is for is the plate pipeline's one documented weakness — **identity drift**. Plates are Flux
+edits at denoise 0.30–0.45, and those numbers are low precisely because at 0.45 the model redraws her
+face; HAPPY had to drop to 0.30. A mesh is an identity lock: depth and normal passes from one
+canonical source, at one canonical camera, for every state. Authoring tool, upstream of
+`chroma_key.py`, invisible at runtime.
+
+### The four runs that failed, and the one thing wrong with all of them
+
+Runs 1–4 produced a solid 2x2x2 cube at mesh threshold 0.0, and clouds of horizontal shards at 0.5
+and 0.6. Two of those runs were spent on the wrong suspects: the background contract (a real defect —
+the model wants background-removed subjects and was being shown figures on a dark navy field, which
+it reconstructed as a flat 167 x 8 x 64 cm **card**), and then the mesh iso-level, which was never
+wrong at all.
+
+The Director sent a screenshot of a graph that works, and the difference was a node I did not have:
+
+> **`ModelSamplingAuraFlow`.** Hunyuan3D v2 is a flow-matching model. Without that wrapper the
+> sampler runs the wrong sigma schedule, the latent never denoises, and the decoded field is noise.
+> That is why no threshold worked — there was no surface in there to find. Every threshold was a
+> different way of slicing the same garbage, and the "correctly proportioned bounding box" I read as
+> encouraging at 0.6 was the extent of the noise, not of a body.
+
+**The lesson, written down because this project keeps paying for it:** I inferred a cause from a
+plausible symptom and tuned against it, twice, instead of getting a known-good reference to diff
+against. A working example beats a good hypothesis. The Director had one the whole time. Four other
+deltas came with it and were all adopted — scheduler `normal` not `simple`, CLIP-vision crop `none`
+not `center`, latent 4096 not 3072, `basic` meshing at 0.60 rather than `surface net`.
+
+### The finding that transfers straight back to the Director's own graph
+
+The reproduction ran and produced a body — **128.1 cm wide at 167 cm tall**. Squat, thick-legged,
+wide-hipped, with a head carrying no detail. The same signature is visible in the Director's own
+render.
+
+`QUARK_HiRes1.png` is **560 x 1536**. `CLIPVisionEncode` resizes its input to a square **without
+preserving aspect**, so a figure two and a half times taller than she is wide reaches the model
+squashed to a third of her height — and the reconstruction faithfully returns a squat, wide person.
+
+That was the one authorised tuning pass, spent on padding the source to square first:
+
+| | W | D | H | verts | loose parts |
+|---|---|---|---|---|---|
+| raw 560x1536 source | 128.1 cm | 70.9 cm | 167 cm | 12,804 | 2 |
+| letterboxed to square | **49.5 cm** | **35.0 cm** | 167 cm | 52,447 | **1** |
+
+49.5 x 35.0 x 167 cm is a real human figure. One connected body, four times the geometry, and
+recognisably QUARK from all four sides — hair bun, shoulder line, hands, boots.
+
+### Two harness findings worth keeping
+
+**ComfyUI's `voxel_to_mesh` "basic" emits an unwelded quad soup.** Every face carries its own four
+vertices and shares none, so a loose-parts pass on raw output reports 12,832 islands of 4 verts each,
+"keeps the largest", and throws away the entire model — which is exactly what happened, while the log
+line read 0.0% and sounded useful. Merge-by-distance at a tenth of the voxel pitch first; only then
+does connectivity mean anything.
+
+**The first good reconstruction rendered as an unreadable blob and was nearly discarded.** It came out
+lying along Y with a stray island stretching the bounding box, so the camera framed the outlier. The
+NUMBERS were already saying "this is a person" (42.9 x 48.2 x 167.0 cm) while the picture said
+nothing. Trusting the picture over the measurement would have thrown away the run that finally
+worked — the exact inversion of this track's own rule. The render script now uprights by baking the
+transform into the mesh data and reports loose-part counts before framing anything.
+
+### Where it stands, and what is NOT established
+
+Established: the pipeline runs locally, end to end, **65 s a reconstruction**; the proportions are
+correct once aspect is preserved; the silhouette is hers.
+
+Not established, and deliberately not pushed further because the tuning pass is spent:
+
+* **Whether the geometry is hers to the standard identity-locking actually needs.** The side-by-side
+  against the shipping IDLE plate is not yet a fair test — the plate is a three-quarter crop at high
+  fidelity, the reconstruction a full-body clay. It needs matched framing at the shipping crop box,
+  and then the Director's eye.
+* **The terracing.** Visible voxel stepping over the whole surface, and it is the MESHER, not the
+  reconstruction: `basic` thresholds occupancy into binary voxels at octree 256. `surface net`
+  interpolates the crossing, and octree 512 is available. Both are extraction-side, cheap, and change
+  nothing upstream — the obvious next move, and not taken here.
+
+
+### Addendum — surface net at octree 512, and the face question answered
+
+One run, no retries, at the Director's instruction.
+
+| | verts | faces | GLB | W | D | H |
+|---|---|---|---|---|---|---|
+| basic @ 256 | 52,447 | 105,020 | 0.9 MB | 49.5 cm | 35.0 cm | 167 cm |
+| **surface net @ 512** | **210,356** | **425,607** | **7.6 MB** | 49.7 cm | 35.4 cm | 167 cm |
+
+**The terracing is gone completely.** Four times the geometry, and what it buys is real: the hair bun
+resolves into individual strands, the torso panel seams read, the hip and knee plates separate, the
+boots have a heel break, the fingers are articulated, the spine line runs down the back. This is a
+clean character mesh rather than a voxel blob.
+
+Note the proportions: 49.7 x 35.4 x 167 against 49.5 x 35.0 x 167. **Identical to within a
+half-centimetre**, which confirms what the change was supposed to be — the extraction got finer and
+the reconstruction did not move. Also worth recording: surface net's output is already welded
+(210,758 -> 210,369 verts, a 0.2% merge) where `basic`'s was a fully unwelded quad soup.
+
+**And the face limit is confirmed, with evidence rather than argument.** The head crop shows hair
+resolved to the strand, and a face that is a smooth mask: eye sockets are shallow depressions, the
+nose a soft bump, the mouth barely present, the headband circlet absent entirely.
+
+That split is the whole finding, and it is not a resolution problem:
+
+> **Hair is SHAPE in the reference art. The face is PAINT.** Hunyuan3D recovers geometry that exists
+> as geometry in the source. Raising the octree from 256 to 512 samples the same field more finely;
+> it does not add information that was never in the 560px-wide view. The hair came out because it is
+> genuinely modelled in the source render. The face did not because, geometrically, it is nearly
+> flat there — the eyes, brows and mouth are painted onto a smooth surface.
+
+So "reference-art-level facial features" is closed by this route at this input resolution, exactly as
+predicted before the run. The open question it leaves is a good one and is cheap to answer: the
+character bible carries HEAD & EXPRESSION insets at far higher pixels-per-face, front, three-quarter
+and back, plus all four states. A **head-only reconstruction** from those is a different experiment
+with a genuinely different input, and it has not been tried.
+
+
+### Addendum 2 — the head-only reconstruction, and the face limit reversed
+
+The Director added `reference/QUARK_CloseupFrontview.png` -- a face close-up delivered on the house
+magenta key, 1254x1254, with the face about 500px across against roughly 80px in the full-body view.
+Keyed through the same R-G separation `chroma_key.py` uses (background +223, subject +24), letterboxed
+to square, single view, same proven graph, surface net @ 512.
+
+**The face limit was an INPUT limit, not a method limit, and this reverses the previous addendum's
+conclusion.** At 1,004,235 verts / 2,074,646 faces the reconstruction has: a brow ridge, real eye
+sockets with lids, a nose with a defined bridge and nostrils, lips with a philtrum and separated
+upper and lower, a jawline, cheekbones, and a PROFILE that reads correctly through the nose-lip-chin
+relationship. The audio module resolves as a proper disc with its ring. Neck seams, collarbone and
+shoulder armour panel lines are all present.
+
+Same model, same settings, same seed -- six times the pixels across the face. Everything the previous
+run concluded about "paint versus shape" was true of that input and false as a general claim.
+
+**Why this matters more than it first looks:** the app's primary QUARK surface is `PLATE_BUST`, head
+and shoulders. **The head-only reconstruction covers exactly the framing that actually ships.** The
+full-body mesh is the supporting asset, not the main one.
+
+Two honest defects in it: the eyes are sculpted as closed lids rather than open eyes with a spherical
+eyeball (open eyes are painted specular detail, so this is expected and is a sculpt-pass fix, and in
+any real pipeline eyes are separate geometry anyway), and the headband circlet is faint to absent.
+
+Note the scale line in the render log is meaningless for this asset -- `pilot_render_front.py` scales
+the tallest axis to the sheet's 167 cm, which is a full-body figure's height being applied to a bust.
+
+
+### Addendum 3 — the bust comparison, and the Director's route
+
+Rendered the head mesh into the shipping bust canvas -- 779x956, the shared crop box
+`(121, 40, 900, 996)` the whole bust set is keyed to -- and put it against `quark_state_idle.png`
+side by side and as a 50% blend. The blend is the test: a side-by-side lets the eye forgive a jaw
+sitting twenty pixels low, an overlay does not.
+
+**The landmarks co-register.** Eye line, nose, mouth, jaw, the hair silhouette and its loose tendrils,
+the neck seams, the shoulder line and the armour panels all fall within a few pixels. In the blend the
+plate's headband circlet sits across the mesh's brow where it belongs. The mesh's bust ends a little
+higher than the plate's and the shoulders are marginally narrower.
+
+Stated honestly: the framing was matched by FILLING THE FRAME, not by a landmark alignment, so some of
+that agreement is the camera fit rather than the geometry. What the overlay does establish is that no
+gross misregistration exists -- and that is what Use A needs. **The geometry lands where the painted
+face already is.**
+
+### Director's route, decided
+
+**A, then C, with B remaining in scope. The current in-app plate implementation stays as the
+fallback** -- nothing is replaced until something better has been shown on hardware.
+
+Tools approved: **InstantMeshes** for retopology and **Mixamo** for auto-rigging. Two constraints
+recorded because they change who does what:
+
+* **Mixamo uploads the model to Adobe.** The Director approved this explicitly after it was flagged.
+  It still cannot be done from here -- it needs an Adobe account login, and signing in on the
+  Director's behalf is out of bounds. The mesh gets prepared and handed over; the upload is theirs.
+* **InstantMeshes is not installed and will not be downloaded from here.** Blender's built-in
+  QuadriFlow is already on the machine and is likely sufficient for a static hologram at 20-40k
+  quads. First retopo pass uses QuadriFlow; InstantMeshes gets installed only if the edge flow proves
+  inadequate, so the need is demonstrated before the tool is added.
+
+Also recorded: **there are no ControlNets installed at all.** Use A does not need one. Rather than
+conditioning Flux with a depth map, render the mesh, shade it in house style, and run the EXISTING
+Flux edit over it at low denoise -- the mesh holds pose and identity, Flux adds surface finish. That
+works with what is on disk today, which is why A goes first.
+
+### Reference art requested, in priority order
+
+1. **The four states as face close-ups** -- NEUTRAL / FOCUSED / WARM / ALERT, same framing and magenta
+   key as `QUARK_CloseupFrontview.png`. Highest value by a distance: per-state heads or blend-shape
+   targets, and it feeds A directly.
+2. **Profile and three-quarter face close-ups** at that resolution. The current head's profile is
+   inferred rather than observed.
+3. **A T-pose or A-pose full body.** The present reference is a relaxed stance with the arms slightly
+   forward, which bakes that pose into the mesh and is poor for rigging.
+4. **Hands close-up.** Currently mittens, and hands are the classic reconstruction failure.
+5. **Eyes clearly open** in at least one close-up. The reconstruction sculpts closed lids because open
+   eyes are painted specular detail.
+
+
+### Addendum 4 — a design fork caught, and three state heads
+
+**The fork, first, because it nearly went into the pipeline.** The Director added three state
+close-ups (FOCUS / WARM / ALERT) and they were a DIFFERENT DESIGN from the NEUTRAL close-up and from
+every shipping plate: a hard armoured crest plate instead of the jewelled circlet, a white angular ear
+unit instead of the ring disc, lilac hair, violet accent and violet eyes against blonde/cyan/blue.
+The three were internally consistent with each other; NEUTRAL was the odd one out.
+
+Flagged rather than built on. The colour differences would not have mattered -- the bake is
+neutral-value and the accent is tinted live from `PhosphorHueRuntime`, exactly as the Phase 4 palette
+decision specifies -- but the HEADPIECE, EAR MODULE and HAIRLINE are geometry, and reconstructing
+those four would have produced three heads with an armoured crown and one with a human hairline. Not
+a state set: four different characters. There was a scope consequence behind it too, since all eight
+shipping plates use the NEUTRAL design and would have been silently stale.
+
+Director: "You are right, I should not have let them slipped." FOCUS and WARM were redrawn on canon
+and replaced; **ALERT still carries the old design and is deliberately not reconstructed**, borrowing
+FOCUS's asset as a placeholder until its art is redrawn.
+
+Worth naming what this was: **identity drift arriving in the reference art itself** -- the exact
+failure the mesh-as-identity-lock idea exists to fix, one layer earlier than the plan assumed.
+
+### The three heads
+
+`comfy/head_states.py` -- key, letterbox, reconstruct, fetch, per state. A driver rather than
+hand-edited constants, because ALERT gets re-run alone later by someone who will not remember which
+six module-level values had to be right.
+
+| state | source | verts | GLB | bbox |
+|---|---|---|---|---|
+| neutral | `QUARK_CloseupFrontview.png` 1254² | 1,045,371 | 38.6 MB | 1.923 x 1.266 x 1.968 |
+| focus | `QUARK_Closeup_FOCUS.png` 1254² | 1,049,705 | 38.7 MB | 1.918 x 1.234 x 1.972 |
+| warm | `QUARK_Closeup_WARM.png` 1024² | 928,260 | 33.7 MB | 1.934 x 1.261 x 1.970 |
+| alert | *(placeholder: focus)* | — | — | — |
+
+**The expressions came through as geometry, which is the result.** FOCUS has the brow genuinely drawn
+down and in, a firmer jaw, a flatter tighter mouth. WARM is an unmistakable smile -- raised corners,
+lifted cheeks, a rounder face. These are not lighting differences; they are sculpted.
+
+Dimensions agree to within about 1% across all three, so the reconstruction is stable state to state.
+
+**But the difference maps say they are three heads, not one head with three faces.** 21.9% of the
+frame differs between neutral and focus, 18.8% between neutral and warm, and the difference is NOT
+confined to the face: the hair strands are completely re-authored each time, and the shoulders and
+collar move. That is exactly what independent reconstructions do.
+
+The architectural consequence, and it decides how C is built:
+
+> **Reconstruct once, express many.** Three separate meshes cannot be blended and cannot be swapped
+> at runtime -- the hair alone would pop. For a rigged head, ONE mesh (neutral) gets retopologised and
+> the expressions become shape keys on that topology. The per-state reconstructions are useful as
+> SCULPTING TARGETS for those keys, and they are directly useful for A, where each state conditions
+> its own plate and re-authored hair costs nothing. They cannot themselves be the shape keys.
+
+Eyes are sculpted closed in all three, as in the first head. Still expected, still a sculpt-pass fix,
+and eyes are separate geometry in any real pipeline.
+
+
+### Addendum 5 — the Director's retopology, inspected
+
+Two files arrived in `reference/`, both about 1 MB. `comfy/inspect_asset.py` was written to answer
+"will this come in handy" with numbers rather than a viewport glance, because a triangulated export
+and a clean quad cage look identical in a screenshot.
+
+| | verts | faces | quads | UVs | rig |
+|---|---|---|---|---|---|
+| `..._Clone1.fbx` | 11,036 | 10,811 | **10,793 (99.8%)** | none | none |
+| `..._Clone1.glb` | 11,036 | 21,604 | **0 (0.0%)** | none | none |
+
+**Same mesh, and the GLB is useless for anything topological. glTF cannot store quads**, so the
+exporter triangulated the cage on the way out -- identical vertices, destroyed edge structure. The
+FBX is the asset; the GLB is a delivery format. Worth writing down because the two sit side by side
+in the folder under nearly the same name and the wrong one silently costs a rigging session.
+
+It is genuinely QUARK: **49.7 x 36.5 x 167 cm** against the reconstruction's 49.7 x 35.4 x 167, so
+within a centimetre. Material is `tripo_mat_6a0da896` -- it went through Tripo.
+
+**Wireframe check, because 99.8% quads says nothing about EDGE FLOW.** The cage is a clean, regular,
+isotropic grid -- excellent for subdivision, baking and body deformation. But it has **no edge loops
+around the eyes or the mouth**; the quads simply flow uniformly across the face. Facial deformation
+on that topology smears, because there is no loop structure to fold along.
+
+And the retopo is a **mannequin**: panel seams, armour plates, hair strands, ear module and facial
+features are all gone. That is correct behaviour for an 11k cage off a 210k sculpt -- the detail lived
+in high-frequency geometry -- but it means the asset is only half finished. The detail is recoverable
+by **UV unwrapping the cage and baking normal + AO from the high-poly heads**, and with no UV layer
+present, none of that has happened yet. That is the single largest missing step.
+
+**What it unlocks, and it is the thing that was blocking C.** Addendum 4 found three independent
+reconstructions could not be a state set -- three heads, not one head with three faces. A shared
+retopology is exactly the answer: transfer all four expressions onto ONE topology as shape keys.
+This cage is that shared topology for the body.
+
+**What it does not solve.** The head carries roughly 2k of the 11k verts, with no facial loops and no
+features. The app's primary surface is `PLATE_BUST` -- head and shoulders -- so the head is the part
+that matters most and is the part this serves least. It wants its own retopology at higher density
+with proper loops around the eyes and mouth, either from Tripo on the head sculpt alone or by
+wrapping a loop-correct human base onto it. Noted while inspecting: **MPFB (MakeHuman for Blender) is
+installed**, which supplies exactly such a base.
+
+**Practical sequence for C, now concrete:**
+
+1. UV unwrap the FBX cage.
+2. Bake normal + AO from `quark_head_neutral.glb` / the body sculpt onto it. Without this it stays a mannequin.
+3. Rigify on the body -- clean quads at 11k is what auto-weighting wants.
+4. Head: separate, denser retopology with facial loops, then expressions as shape keys transferred from the FOCUS/WARM sculpts.
+
+
+### Addendum 6 — UV unwrap and normal bake, and the local Comfy MCP connection
+
+**The MCP connection first.** `comfy-mcp` 0.10.0 was installed but its prerequisite was not -- there
+was no `comfy` binary anywhere on the machine, so the server would have started and been unable to
+reach anything. `comfy-cli` 1.18.0 installed, and the server registered in `~/.claude.json` under the
+existing `mcpServers` block (backed up first to `.bak-comfy-mcp`), with ABSOLUTE paths for both the
+command and `COMFY_BIN` -- the guide warns that MCP clients launch servers without the shell's PATH,
+and here that warning is load-bearing.
+
+Verified rather than assumed: a stdio handshake returned `initialize` OK and **39 tools**, and
+`comfy env` reports the live server at `127.0.0.1:8188`. One real defect found in passing --
+comfy-cli's workspace was the guessed default `Documents\comfy\ComfyUI`, **a directory that does not
+exist**. Live-server tools would have worked; every install-management tool (`install_node`,
+`download_model`, `update_comfyui`) would have pointed at nothing. Repointed at the real
+Comfy-Desktop install. The connection is live only after a session restart.
+
+### The bake
+
+`comfy/retopo_bake.py`. Cage in, sculpt in, register, MEASURE, unwrap, bake.
+
+**The measurement gate is the part worth keeping.** A selected-to-active bake ray-casts from the cage
+out to the high-poly; if the two are not in register the rays hit the wrong surface and produce a
+confident, plausible normal map made of nonsense -- no error, nothing obviously wrong in a file
+listing. So surface distance is sampled and printed before anything bakes, and the bake refuses above
+a 1%-of-height mean.
+
+    cage 11,036 verts / 10,793 quads / UV layers NONE
+    high 210,758 verts, scaled x0.5066 onto the cage
+    surface distance: mean 0.87% (1.46 cm), p95 2.62% (4.38 cm), max 4.38% (7.31 cm)
+
+Unwrapped with Smart Project (angle limit 66 degrees, island margin 0.003), baked NORMAL at
+2048x2048, exported the cage WITH its UVs so the unwrap is not trapped in one process.
+
+**It works.** Hair strands, facial features, chest and abdominal panel seams, knee plates, boot cuffs
+and the collarbone all come back on an 11k cage that had none of them.
+
+**Two bakes, and the second proved the problem is not the setting.**
+
+| ray distance | result |
+|---|---|
+| 4% (6.7 cm) | under-reaches; left arm, left thigh and right shoulder bake FLAT -- dead dark patches |
+| 9% (15 cm) | those fill in, but the arm's ray now reaches the TORSO behind it -- inner arm and inner thigh cross-read into dark bands |
+
+No value fixes both, because the fault is not the ray: the cage and the sculpt are up to 7 cm apart
+there. Stopped rather than swept. The real fixes are a cage retopologised from THIS sculpt rather than
+from a separate reconstruction, or Blender's explicit CAGE OBJECT mode -- duplicate the cage,
+shrink/fatten outward, bake through it -- which gives per-region reach that one global number cannot.
+
+AO was deliberately not baked. Baking ambient occlusion on top of a normal map with known artifacts
+would bake the artifacts in twice.
+
+
+### Addendum 7 — the cage-object bake works; the Rigify bind silently did not
+
+**Cage object, and it did what two ray distances could not.** A copy of the low-poly displaced 5% of
+height (8.3 cm) along its normals, used as the bake cage. Rays now start on that surface and follow
+interpolated cage normals, so reach is per-region instead of one global number:
+
+| approach | result |
+|---|---|
+| ray 4% | under-reaches; arm, thigh, shoulder bake FLAT |
+| ray 9% | fills those, but the arm's ray reaches the torso -- inner arm and thigh cross-read |
+| **cage object, 5% inflate** | **left-arm streak largely gone, right inner-thigh band cleared, leg panel seams and boot detail crisper** |
+
+Residual dark patches remain at both deltoids and one inner thigh -- the worst-disagreement regions.
+Stopped there as promised rather than sweeping the inflate value.
+
+### The rig generated correctly and the bind failed silently
+
+`comfy/rigify_bind.py`. Rigify metarig added, scaled uniformly to the figure, stood on the soles, and
+generated: **QUARK_RIG, 706 bones, 160 DEF- bones, full FK/IK controls.** The mesh got an Armature
+modifier pointing at it and **160 correctly-named `DEF-*` vertex groups**.
+
+All of which reads like success, and none of it was.
+
+    verts 11036, unweighted 11036 (100.0%)
+    groups holding any weight: 0 of 160
+
+**Every group empty. Not one weighted vertex.** Blender's automatic weighting creates the groups from
+the deform bones first and then runs bone-heat diffusion; when the solve fails it leaves the empty
+groups behind. So the mesh had a rig, a modifier, a parent, and a full set of correctly-named groups,
+and could not deform by a millimetre.
+
+It took three wrong turns to find, each worth recording because each is a different flavour of the
+same trap:
+
+1. The pose test grabbed `[0]` of the scene's armatures and got **QUARK_METARIG**, not QUARK_RIG.
+   The metarig has no `_fk` controls, so every pose silently did nothing and the flat render looked
+   like a bind failure. It was a lookup failure. Both armatures are supposed to be there.
+2. Posing the FK controls on the real rig also did nothing, because **Rigify limbs default to IK** --
+   `upper_arm_fk.L` is a live handle wired to nothing until `IK_FK` is 1.
+3. Only then did the vertex-weight count expose the actual fault.
+
+**Root cause: metarig placement.** Bone heat needs each bone to lie inside the mesh volume, and a
+uniformly scaled metarig stood on the soles does not put Rigify's default arms inside QUARK's arms.
+The landmark check written to catch exactly this was too crude -- it reported a plausible -2.4 cm at
+the chest while the bind was failing completely. (Its waist figure was meaningless anyway: the
+"shoulder" slice measured NARROWER than the "waist" slice, so those landmarks were not measuring what
+their names claimed.)
+
+`rigify_bind.py` now counts weighted vertices and fails loudly under 90%. **The group count is not
+evidence of anything** -- that is the durable lesson here.
+
+**What this means for C.** Metarig fitting is the one step of Rigify that genuinely cannot be done
+headlessly: it is joint-by-joint placement judged against the silhouette in the viewport. The
+generated rig, the UVs, the normal map and the cage are all real and reusable; the fit is a Director
+task, or a much larger automated joint-estimation job with no guarantee.
+
+
+### Addendum 8 — the head cage, done locally, and why QuadriFlow was abandoned
+
+`comfy/head_retopo.py`. Sculpt in, manifold cleanup, reduce, unwrap, bake through a cage object.
+
+| | verts | faces |
+|---|---|---|
+| head sculpt | 1,004,235 | 2,074,646 |
+| **head cage** | **7,262** | **14,855** |
+
+**138x fewer vertices, and the render is very close to the sculpt.** The plain cage is visibly
+faceted -- blocky nose, flat face; with the baked normal map it carries the brow, nose, lips,
+philtrum, neck seams, collarbone, shoulder panels and hair strands.
+
+**The prediction about alignment held, and it is the headline number:**
+
+    head cage (retopologised FROM the sculpt):  mean 0.043%,  p95 0.110%,  max 0.238%
+    body cage (a separate reconstruction):      mean 0.87%,   p95 2.62%,   max 4.38%
+
+Twenty times tighter, and that is the whole difference between the two bakes. The body cage's
+deltoid and inner-thigh artifacts were never a ray-distance problem; they were a shape disagreement,
+and generating the cage from the sculpt removes it at the source rather than compensating for it.
+
+### QuadriFlow was refused three times, and the third diagnosis was the right one
+
+It warns "needs to be manifold and have face normals that point in a consistent direction". So:
+
+1. Made it manifold. Voxel remesh took non-manifold edges from **88,792 to 0**. Still `CANCELLED`.
+2. Recalculated normals AFTER the remesh rather than before -- the first attempt had recalculated and
+   then thrown the result away by remeshing over it. Still `CANCELLED`.
+3. Measured properly:
+
+        V 632,512   E 1,265,480   F 632,740   ->   Euler V-E+F = -228
+
+   Zero non-manifold verts, zero non-manifold edges, zero boundaries, zero loose geometry -- and
+   **roughly 115 handles**. The voxel field bridges the gaps where her hair strands nearly touch, and
+   every bridge is a tunnel. The mesh is manifold AND a 115-holed pretzel, which is not something a
+   quad-field solver will parameterise.
+
+**Quads were then dropped deliberately.** They matter for subdivision and for edge-loop deformation
+under bones. This cage exists to carry a normal map and to receive shape keys transferred from the
+FOCUS and WARM sculpts, and neither cares whether a face has three corners or four -- a shape key
+just moves each vertex to a target position. Chasing quads would have been optimising something that
+is not the requirement. This also corrects the earlier claim that isotropic topology blocks facial
+expression: it blocks a face RIG, not a shape-key state set.
+
+**Two gates earned their keep this run.** The first version reported a "cage" of 239,257 faces at 0%
+quads and an alignment of 0.003% -- both real numbers, both describing the untouched input, because
+the script read the object afterwards instead of the operator's return value. And the face-count gate
+caught a clean off-by-two: Decimate's ratio is a fraction of the TRIANGULATED mesh, and voxel remesh
+outputs quads, so dividing by the polygon count asked for exactly twice the target (29,452 against
+15,000).
+
+Residual: faint speckling in the thin hair strands and along the collarbone seam, where the geometry
+is thinner than the cage offset. Minor, and not chased.
+
+
+### Addendum 9 — the state set exists: one head, three expressions
+
+`comfy/head_shapekeys.py`. This is the step Addendum 4 said was needed and Addendum 8 made possible:
+three independent reconstructions become one mesh with three positions per vertex.
+
+| | face mean | face max | back mean | back/face |
+|---|---|---|---|---|
+| NEUTRAL (control) | 0.006% | 0.057% | 0.000% | 0.01 |
+| FOCUS | 0.139% | 1.429% | 0.001% | 0.01 |
+| WARM | 0.123% | 1.627% | 0.001% | 0.01 |
+
+**The hair is now identical across all three states.** That was the whole point -- three separate
+heads could never be swapped because the hair would pop, and the difference maps now show change
+confined to the brows, eyes, nose and mouth.
+
+Three things had to be right, and two of them only became visible because they were measured.
+
+**A control, first.** NEUTRAL is transferred onto the sculpt the cage was made FROM, so its shape key
+must be near zero. It is (0.006%). Without that line, a broken harness and a broken expression look
+identical.
+
+**Bounding-box registration was not enough, and the gate said so.** The first run came back with
+back/face ratios of 0.90 and 1.62 -- the back of the skull moving as much as the face, which is what
+a misalignment looks like and not what an expression looks like. Cause: **the three sculpts have
+genuinely different hair**, so matching their bounding boxes matches their hair volumes and leaves
+the faces offset. Fixed with **ICP registered on the face vertices only** (Kabsch fit, twelve
+iterations, with a hand-rolled 3x3 Jacobi SVD since mathutils has none). Residuals settled at 0.63%
+and 0.55% -- that remainder IS the expression plus reconstruction noise, which is what should be left
+after a rigid fit.
+
+**The delta is masked to the face, by design rather than as a workaround.** Even perfectly
+registered, the back of the head still differs between states because the hair really is different
+and no alignment fixes that. So the offset is full strength within 0.22 of extent from the nose tip,
+smoothstepped to zero by 0.42 -- 429 vertices at full, 2,113 in falloff, 4,720 frozen. The hair and
+skull cannot move, by construction.
+
+**And the delta is SMOOTHED, not the mesh.** The first good run produced a smooth Basis face and
+visibly FACETED FOCUS and WARM faces. Nearest-surface-point shrinkwrap snaps each cage vertex to the
+closest point on a 1M-vertex sculpt, and neighbouring cage vertices land on different micro-features;
+the expression came through and so did per-vertex jitter on top of it. An expression is low-frequency
+and the jitter is high-frequency, so averaging the OFFSET VECTORS over each vertex's neighbours (ten
+passes at 0.6) keeps the first and removes the second. Smoothing the positions instead would have
+flattened the face's real shape.
+
+**Known trade-off, stated rather than hidden.** Smoothing halved the amplitude -- face max went from
+3.478% to 1.429% -- so the expressions read subtler than the source sculpts. Two things recover it if
+the Director wants more: Blender shape-key values go **above 1.0**, so a key can simply be
+over-driven at use time, and the smoothing strength is a named constant. Neither needs a re-transfer
+of the pipeline.
+
+Exported as `.blend` and as `.glb` with morph targets, which is the form any runtime would want.
+
+### ALERT closes the set
+
+The Director redrew ALERT on canon and it was checked against the other three before anything was fed
+to it -- jewelled circlet, cyan gem, ring ear discs, blonde, blue eyes. That eyeball is now a standing
+step in `head_states.py`: the first three state close-ups arrived on a different design and would have
+put two characters into one state set, and the only thing that caught it was looking.
+
+| | ICP residual | face mean | face max | back/face |
+|---|---|---|---|---|
+| NEUTRAL (control) | 0.047% | 0.006% | 0.057% | 0.01 |
+| FOCUS | 0.634% | 0.139% | 1.429% | 0.01 |
+| WARM | 0.545% | 0.123% | 1.627% | 0.01 |
+| ALERT | 0.651% | 0.134% | 1.270% | 0.01 |
+
+**All four states on one topology, one set of hair, every gate green.** `PLATE_BUST` is head and
+shoulders, so this is the surface the app actually draws -- the state set for the shipping framing is
+complete, as geometry, for the first time on this track.
+
+The placeholder is gone: ALERT has its own reconstruction and its own shape key.
+
+### Files
+
+    comfy/turnaround_slice.py              six-panel projection split of the turnaround sheet
+    comfy/pilot_matte_views.py             background key onto white, per the model's input contract
+    comfy/hunyuan3d_reference_to_mesh.py   the shape graph; VIEW_MODE single|multi
+    comfy/pilot_render_front.py            weld, upright, four orthographic clay views (run under Blender)
+    renders/pilot/_contact_views.png       basic @ 256, four sides
+    renders/pilot/_contact_sn512.png       surface net @ 512, four sides -- the one to look at
+    renders/pilot/_head_sn512.png          the head crop off the BODY mesh -- the face limit
+    renders/pilot/_head_only_sn512.png     the HEAD-ONLY reconstruction -- the limit reversed
+    comfy/pilot_bust_compare.py            render at the shipping bust crop box (run under Blender)
+    renders/pilot/_bust_vs_plate.png       plate | mesh | 50% blend -- the registration test
+    comfy/head_states.py                   per-state head reconstruction driver
+    export/quark_head_{neutral,focus,warm}.glb   the state heads -- AUTHORING ONLY, never shipped
+    renders/heads/_state_set.png           three states + two difference maps
+    comfy/inspect_asset.py                 topology/UV/rig report for any GLB or FBX
+    renders/retopo/head_wire.png           the retopo cage's edge flow at the face
+    comfy/retopo_bake.py                   unwrap + measure-gated normal bake (Blender)
+    export/baked/quark_retopo_uv.fbx       the cage WITH UVs
+    export/baked/quark_retopo_normal.png   2048 normal map (ray 9%; see trade-off note)
+    renders/retopo/_bake_result2.png       plain cage vs normal-mapped cage
+    renders/retopo/_cage_vs_raydist.png    plain | ray-9% | cage-object
+    comfy/rigify_bind.py                   metarig fit + generate + bind, weight-gated
+    comfy/inspect_asset.py                 five-number check for any GLB/FBX
+    export/rigged/quark_rigged.blend       rig generated; BIND EMPTY, see Addendum 7
+    comfy/head_retopo.py                   local head retopo + unwrap + bake (Blender)
+    export/head_retopo/quark_head_cage.fbx 7,262-vert head cage with UVs
+    export/head_retopo/quark_head_normal.png  2048 normal map baked from the sculpt
+    renders/retopo/_head_bake.png          cage | cage+normal | the 1.0M sculpt
+    comfy/head_shapekeys.py                ICP + masked, smoothed shape-key transfer
+    export/head_retopo/quark_head_states.blend  one head, Basis + FOCUS + WARM
+    export/head_retopo/quark_head_states.glb    the same, as morph targets
+    renders/heads/_shapekeys.png           basis | focus | warm | two difference maps
+    renders/heads/_state_set_final.png     all four states + three difference maps
+    export/quark_head_alert.glb            the ALERT sculpt (canon art)
+    renders/pilot/_vs_shipping_plate.png   against quark_body_idle, framing NOT yet matched
+
+Multi-view conditioning (`Hunyuan3Dv2ConditioningMultiView`, front/left/back/right off the turnaround
+sheet) is written and wired but has never run against a known-good pipeline — every multi-view attempt
+predates the `ModelSamplingAuraFlow` fix. It is one flag away and is the first thing to try next,
+because the sheet's four drawn views are the difference between a back that is observed and a back
+that is invented.
+
+---
+
 ## ▶ RESUME HERE — next session
 
-**State: CHECKPOINT β IS CUT AND AWAITING THE VERIFICATION PASS.** Scope is frozen. 302 unit tests,
-0 failures. Signed release built and verified. Nothing committed — the Director commits personally.
+**State: β ROUND 1 IS RUN. FOUR FAILURES, FIXED, AWAITING RE-VERIFICATION.** Scope is frozen. 303
+unit tests, 0 failures. Nothing committed — the Director commits personally.
+
+> **Superseded below.** The pass HAS happened (2026-08-24). Almost everything held, the half-open
+> fold included; FILES had no way back out of a document, QR burst would not scan from a stock
+> iPhone camera, FIELD NET's two-way link worked exactly once, and the sound palette was inaudible
+> apart from QUARK. All four are fixed and a debug APK is built. **The current job is re-running
+> those four items and nothing else** — the steps are
+> in `BUILD_LOG.md`'s 2026-08-24 entry. The sections that follow describe round 1 and are kept for
+> the parts that still stand: the install note, the accepted non-defects, and what happens after β.
 
 ### 1. The β pass — this is the whole job
 

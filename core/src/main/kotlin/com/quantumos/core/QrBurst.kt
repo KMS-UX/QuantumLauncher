@@ -65,8 +65,19 @@ object QrBurst {
      * camera can resolve at any comfortable distance. This is sized so a burst frame stays a
      * mid-range version that reads instantly at arm's length, and long messages become several
      * codes rather than one unreadable one. Speed of scanning beats fewer codes.
+     *
+     * **Lowered from 320 after the Fold 6 beta pass**, where a burst would not scan from a stock
+     * iPhone camera. The primary cause was the CRT shader over the panel (see LitPanel.kt) and this
+     * is the second, smaller half of the same finding: 320 bytes at correction level M lands on a
+     * version-13 symbol, 69 modules across. On the Fold's cover screen that is a module about eleven
+     * pixels wide before the quiet zone, and a hand-held camera at conversational distance is
+     * resolving three or four of those pixels per module — enough for a dedicated scanner app,
+     * marginal for the stock camera this feature exists to reach. 160 bytes lands near version 8, 49
+     * modules across: HALF AGAIN the module size for one extra frame on a typical message. The
+     * stated principle was already "speed of scanning beats fewer codes"; the number simply had not
+     * been chosen against a real camera yet.
      */
-    const val BYTES_PER_CODE = 320
+    const val BYTES_PER_CODE = 160
 
     /**
      * Error correction level.

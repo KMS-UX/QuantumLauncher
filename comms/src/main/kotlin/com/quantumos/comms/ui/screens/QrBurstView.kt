@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.quantumos.appshell.ButtonEmphasis
 import com.quantumos.appshell.Fonts
+import com.quantumos.appshell.LitPanel
 import com.quantumos.appshell.Phosphor
 import com.quantumos.appshell.QuantumButton
 import com.quantumos.core.FieldTransmission
@@ -70,6 +71,21 @@ fun QrBurstView(
         runCatching { QrBurst.plan(FieldTransmission(callsign, text)) }.getOrDefault(emptyList())
     }
     var index by remember(frames) { mutableIntStateOf(0) }
+
+    /*
+     * A LIT PANEL, not a CRT surface (Fold 6, Checkpoint beta).
+     *
+     * The Director held a burst up to a stock iPhone camera and it would not scan; the same code
+     * photographed and shown on a laptop screen scanned first time. The encoder was never the
+     * problem -- the shell's CRT shader was being applied to a surface whose entire job is to be
+     * machine-read. `LitPanel()` lifts the tube and drives the backlight to full for exactly as long
+     * as this surface is up, and puts both back on dismiss. Full reasoning in LitPanel.kt.
+     *
+     * This is the same decision as drawing the code dark-on-light, one layer up: where the house
+     * style and the requirement conflict on THIS surface, the requirement wins and the loss is
+     * written down.
+     */
+    LitPanel()
 
     Box(
         Modifier
