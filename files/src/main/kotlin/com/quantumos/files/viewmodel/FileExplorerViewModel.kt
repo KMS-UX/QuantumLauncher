@@ -26,9 +26,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Collections
 import java.util.Date
 import java.util.Locale
 import android.net.Uri
@@ -259,12 +262,20 @@ class FileExplorerViewModel @JvmOverloads constructor(
         val message: String,
         val no: String,
         val yes: String,
-        val onNo: () -> Unit = {},
+        val onNo: () -> Unit,
         val onYes: () -> Unit,
     )
 
     var question by mutableStateOf<Question?>(null)
         private set
+
+    /** One question at a time: a second one must not take the place of the one being answered. */
+    private fun ask(
+        title: String, message: String, no: String, yes: String, onNo: () -> Unit = {}, onYes: () -> Unit,
+    ) {
+        if (question == null) question = Question(title, message, no, yes, onNo, onYes)
+        else logTerminal("Not done: another question is waiting for an answer.")
+    }
 
     fun answer(yes: Boolean) {
         val asked = question ?: return
@@ -275,7 +286,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
     /** Runs [action], or asks first when it would throw edits away. */
     fun orAskFirst(action: () -> Unit) {
         if (!hasUnsavedEdits) return action()
-        question = Question(
+        ask(
             "UNSAVED EDITS", "'${selectedFile?.name.orEmpty()}' HAS EDITS THAT AREN'T SAVED. DISCARD THEM?",
             no = "KEEP EDITING", yes = "DISCARD",
         ) {
@@ -292,7 +303,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
         if (!hasUnsavedNote) {
             leave()
         } else {
-            question = Question(
+            ask(
                 "UNSAVED NOTE", "A NOTE IN ALLOCATE FILE ISN'T SAVED. DISCARD IT?",
                 no = "KEEP WRITING", yes = "DISCARD", onNo = { isNoteOpen = true },
             ) {
@@ -504,6 +515,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
 
     /** Go back to reading, asking first if there are edits. The document stays open. */
     fun abortEdits() = orAskFirst {
+        if (isSaving) return@orAskFirst
         fileContentText = savedText
         isEditingFile = false
         saveProblem = null
@@ -514,7 +526,10 @@ class FileExplorerViewModel @JvmOverloads constructor(
         val dir = _currentPath.value
         listing?.cancel()
         openProblem = null
-        if (dir != listedDir) _files.value = emptyList()
+        if (dir != listedDir) {
+            _files.value = emptyList()
+            opening?.cancel()
+        }
         isListing = true
         listing = viewModelScope.launch {
             val (path, writable, entries) = withContext(Dispatchers.IO) {
@@ -523,6 +538,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
             displayPath = path
             activeRootWritable = writable
             _files.value = entries
+            rescuedCount = withContext(Dispatchers.IO) { rescueDir.list()?.size ?: 0 }
             listedDir = dir
             isListing = false
         }
@@ -582,8 +598,12 @@ class FileExplorerViewModel @JvmOverloads constructor(
         if (isSaving) return
         val content = fileContentText
         val bytes = TextCodec.encode(content, encoding)
+        if (bytes == null && encoding.charset == Charsets.UTF_8) {
+            saveProblem = "IT HOLDS HALF A CHARACTER"
+            return
+        }
         if (bytes == null) {
-            question = Question(
+            ask(
                 "OTHER LETTERS",
                 "THIS FILE IS ${encoding.label}, WHICH CAN'T WRITE EVERY CHARACTER YOU TYPED. SAVE IT AS UTF-8?",
                 no = "KEEP EDITING", yes = "SAVE AS UTF-8",
@@ -605,15 +625,18 @@ class FileExplorerViewModel @JvmOverloads constructor(
         }
     }
 
+    // Files that a broken save left damaged. A second refusal must not call them untouched.
+    private val damaged = Collections.synchronizedSet(HashSet<String>())
+
     /** Null when [fileItem] now holds [content], else the reason. */
     private suspend fun write(fileItem: FileItem, content: ByteArray): String? {
         val to = backend
         val problem = withContext(Dispatchers.IO) {
             if (!to.isWritable || fileItem.permissions == READ_ONLY) return@withContext "THIS FILE IS READ-ONLY"
             when (to.writeBytes(fileItem.path, content)) {
-                WriteResult.SAVED -> null
-                WriteResult.UNCHANGED -> "STORAGE REFUSED IT, THE OLD VERSION IS UNTOUCHED"
-                WriteResult.DAMAGED -> "STORAGE BROKE OFF, THE OLD VERSION IS IN ARCHIVE/RESCUED"
+                WriteResult.SAVED -> null.also { damaged -= fileItem.path }
+                WriteResult.UNCHANGED -> if (fileItem.path in damaged) BROKEN else "STORAGE REFUSED IT, THE OLD VERSION IS UNTOUCHED"
+                WriteResult.DAMAGED -> BROKEN.also { damaged += fileItem.path }
             }
         }
         if (problem == null) {
@@ -637,7 +660,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
                 logTerminal("NOT SAVED: '${fileItem.name}' isn't text, or can't hold these characters.")
                 return@launch
             }
-            question = Question(
+            ask(
                 "REPLACE TEXT", "REPLACE EVERYTHING IN '${fileItem.name}' (${old.text.length} CHARACTERS)?",
                 no = "ABORT", yes = "REPLACE", onNo = { logTerminal("Edit of '${fileItem.name}' called off.") },
             ) {
@@ -650,7 +673,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
 
     /** Erasing is for good, so every way to it ends here. */
     fun askToDelete(fileItem: FileItem) {
-        question = Question(
+        ask(
             "PURGE SECTOR",
             "PERMANENTLY ERASE '${fileItem.name}'" + (if (fileItem.isDirectory) " AND EVERYTHING IN IT" else "") +
                 " FROM $displayPath? THIS CANNOT BE UNDONE.",
@@ -825,7 +848,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
         // Everything after the command, spaces kept. A file name can hold spaces.
         val rest = trimmed.substring(parts[0].length).trim()
 
-        viewModelScope.launch {
+        viewModelScope.launch { commands.withLock {
             // Right after `cd` the new folder may still be on its way. Nothing acts on the old one.
             listing?.join()
             when (command) {
@@ -887,7 +910,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
                         if (text == null) {
                             logTerminal("Error: not readable as text.")
                         } else {
-                            val lines = text.lines()
+                            val lines = TextCodec.linesToShow(text)
                             logTerminal(
                                 listOf("--- PRINTING: ${fileItem.name} ---") + lines.take(CAT_LINES) +
                                     if (lines.size > CAT_LINES) "--- ${lines.size - CAT_LINES} MORE LINES, OPEN IT IN EXPLORER ---"
@@ -969,8 +992,11 @@ class FileExplorerViewModel @JvmOverloads constructor(
                     triggerQuarkFeedback(QuarkChatState.WARN, "Terminal reported command failure.")
                 }
             }
-        }
+        } }
     }
+
+    /** One command after the other, in the order they were typed. */
+    private val commands = Mutex()
 
     /** The entry of this folder that [typed] names, or null when that isn't exactly one. */
     private fun entry(typed: String): FileItem? =
@@ -1073,6 +1099,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
 
     private companion object {
         const val KEY_TREE = "device_tree_uri"
+        const val BROKEN = "STORAGE BROKE OFF, THE OLD VERSION IS IN ARCHIVE/RESCUED"
         const val DOCUMENT = "document"
         const val NOTE = "note"
         const val CAT_LINES = 500

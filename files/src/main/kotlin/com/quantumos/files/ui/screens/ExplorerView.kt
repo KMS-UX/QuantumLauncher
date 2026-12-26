@@ -42,6 +42,7 @@ import com.quantumos.appshell.QuantumButton
 import com.quantumos.appshell.ButtonEmphasis
 import com.quantumos.appshell.TwoPane
 import com.quantumos.appshell.rememberFoldState
+import com.quantumos.files.storage.TextCodec
 import com.quantumos.appshell.rememberPaneSplit
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -293,7 +294,7 @@ private fun DocumentPane(
                 )
             } else {
                 // Line by line, so a long file draws only what is on screen.
-                val lines = remember(viewModel.fileContentText) { viewModel.fileContentText.lines() }
+                val lines = remember(viewModel.fileContentText) { TextCodec.linesToShow(viewModel.fileContentText) }
                 LazyColumn(modifier = Modifier.padding(16.dp)) {
                     items(lines) { line ->
                         Text(

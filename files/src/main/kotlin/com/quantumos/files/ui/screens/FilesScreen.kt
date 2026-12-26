@@ -73,6 +73,7 @@ fun FilesScreen(
 
     var inputDirName by rememberSaveable { mutableStateOf("") }
     var dirProblem by remember { mutableStateOf<String?>(null) }
+    var makingDir by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     /*
@@ -224,12 +225,14 @@ fun FilesScreen(
             name = inputDirName,
             onNameChange = { inputDirName = it },
             onConfirm = {
-                scope.launch {
+                if (!makingDir) scope.launch {
+                    makingDir = true
                     dirProblem = viewModel.createDirectory(inputDirName.trim())
                     if (dirProblem == null) {
                         inputDirName = ""
                         showNewDirDialog = false
                     }
+                    makingDir = false
                 }
             },
             problem = dirProblem,

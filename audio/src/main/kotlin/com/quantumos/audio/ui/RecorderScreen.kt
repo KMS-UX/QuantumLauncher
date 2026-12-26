@@ -372,7 +372,8 @@ fun RecorderScreen(
                 color = Phosphor.Warn,
                 dimColor = dimColor,
                 font = Fonts.ChakraPetch,
-                message = "ERASE '${track.title}' FOR GOOD? A COPY MADE WITH COPY TO PHONE STAYS.",
+                message = "ERASE '${track.title}' FOR GOOD?" +
+                    if (track.file.parentFile?.name == "recordings") " A COPY MADE WITH COPY TO PHONE STAYS." else "",
                 actions = {
                     Action("KEEP", Phosphor.Warn, dimColor, Fonts.ChakraPetch, ButtonEmphasis.SECONDARY) { toDelete = null }
                     Action("ERASE", Phosphor.Warn, dimColor, Fonts.ChakraPetch, ButtonEmphasis.WARN) {

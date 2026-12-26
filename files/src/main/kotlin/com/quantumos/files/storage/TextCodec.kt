@@ -37,6 +37,10 @@ object TextCodec {
     )
     private val shiftJis = runCatching { TextEncoding("SHIFT-JIS", Charset.forName("windows-31j")) }.getOrNull()
 
+    /** Lines for the screen. A very long one is cut into pieces, because one piece would freeze it. */
+    fun linesToShow(text: String): List<String> =
+        text.lines().flatMap { if (it.length > 2_000) it.chunked(2_000) else listOf(it) }
+
     /** Null when the bytes aren't text. */
     fun decode(bytes: ByteArray): TextDocument? {
         if (bytes.size > MAX_BYTES) return null

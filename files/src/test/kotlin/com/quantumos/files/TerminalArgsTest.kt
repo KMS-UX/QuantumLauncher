@@ -32,6 +32,7 @@ class TerminalArgsTest {
         assertEquals("Camera backup" to "new text", TerminalArgs.nameAndText(names, "Camera backup new text"))
         assertEquals("Notes.TXT" to "x", TerminalArgs.nameAndText(names, "Notes.TXT x"))
         assertEquals("notes.txt" to "x", TerminalArgs.nameAndText(names, "notes.txt x"))
+        assertEquals("My notes.txt" to "x", TerminalArgs.nameAndText(listOf("my", "My notes.txt"), "my notes.txt x"))
         assertEquals("a b.txt" to "hello there", TerminalArgs.nameAndText(names, "\"a b.txt\" hello there"))
         assertEquals("log.txt" to "one two", TerminalArgs.nameAndText(emptyList(), "log.txt one two"))
         assertNull(TerminalArgs.nameAndText(names, "Camera"))

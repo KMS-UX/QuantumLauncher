@@ -69,6 +69,8 @@ class AudioViewModel(application: Application) : AndroidViewModel(application) {
                 // Her line claims a whole file, so it waits until there is one.
                 if (outcome == FieldRecorder.Outcome.SAVED) {
                     setQuark(QuarkReflexPosture.HAPPY, "Audio buffer successfully committed to field recordings, Operator.")
+                } else {
+                    FieldRecorder.notice.value?.let { setQuark(QuarkReflexPosture.WARN, it.text) }
                 }
                 engine.refreshTrackList()
             }

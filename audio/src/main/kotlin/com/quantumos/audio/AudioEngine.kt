@@ -344,6 +344,8 @@ class AudioEngine(
 
     fun deleteRecording(track: AudioTrackInfo) {
         if (track.isSynthetic || track.file == FieldRecorder.currentFile) return
+        // Its copy may be half made, and then neither would be left.
+        if (_isExporting.value) return FieldRecorder.say("NOT DELETED // WAIT FOR THE COPY TO FINISH", warn = true)
         scope.launch {
             if (_currentTrack.value?.file == track.file) {
                 stopPlaybackInternal()

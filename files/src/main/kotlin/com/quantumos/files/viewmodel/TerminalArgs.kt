@@ -34,10 +34,8 @@ object TerminalArgs {
             text = line.substring(end + 1)
         } else {
             val fits = names.filter { line.startsWith("$it ", ignoreCase = true) }
-            // What was typed exactly wins over the same name in other letter case.
-            name = fits.filter { line.startsWith(it) }.maxByOrNull { it.length }
-                ?: fits.maxByOrNull { it.length }
-                ?: line.substringBefore(' ')
+            // The longest one, and of two that differ only in letter case the one typed exactly.
+            name = fits.maxWithOrNull(compareBy({ it.length }, { line.startsWith(it) })) ?: line.substringBefore(' ')
             text = line.drop(name.length)
         }
         return if (name.isBlank() || text.isBlank()) null else name to text.trim()
