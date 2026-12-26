@@ -2,9 +2,7 @@ package com.quantumos.audio
 
 import android.content.Context
 import android.media.MediaPlayer
-import android.media.MediaRecorder
 import android.net.Uri
-import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -14,20 +12,26 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.sin
 
 data class AudioTrackInfo(
     val title: String,
     val file: File,
     val isSynthetic: Boolean,
-    val durationText: String
+    val durationText: String,
+    /** False when the file can't be opened as sound. */
+    val isPlayable: Boolean = true
 )
 
 /*
@@ -44,8 +48,8 @@ data class AudioTrackInfo(
  * leak across Activity recreation.
  *
  * "PLEASE STANDBY" real-wait rule: MediaRecorder/MediaPlayer prepare()+start() are blocking hardware
- * calls. Both startRecording() and playTrack() flip isPreparing to true before doing that blocking
- * work on Dispatchers.IO, so the screen can show the real PleaseStandbyCard for the real
+ * calls. FieldRecorder and playTrack() both report "preparing" before doing that blocking work off
+ * the main thread, so the screen can show the real PleaseStandbyCard for the real
  * hardware-allocation wait -- not a fake artificial delay, and not the old app's PIN-lock misuse of
  * that card.
  */
@@ -54,8 +58,6 @@ class AudioEngine(
     private val scope: CoroutineScope
 ) {
     private var mediaPlayer: MediaPlayer? = null
-    private var mediaRecorder: MediaRecorder? = null
-    private var recordingFile: File? = null
 
     private val _logEvents = MutableSharedFlow<String>(replay = 0, extraBufferCapacity = 16)
     val logEvents: SharedFlow<String> = _logEvents.asSharedFlow()
@@ -85,26 +87,24 @@ class AudioEngine(
     private val _playbackSpectrum = MutableStateFlow<List<Float>>(List(16) { 0.1f })
     val playbackSpectrum: StateFlow<List<Float>> = _playbackSpectrum.asStateFlow()
 
-    // Recorder state
-    private val _isRecording = MutableStateFlow(false)
-    val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
+    // Recorder state, read straight from the one recorder.
+    val isRecording: StateFlow<Boolean> =
+        FieldRecorder.phase.map { it == FieldRecorder.Phase.RECORDING }
+            .stateIn(scope, SharingStarted.Eagerly, FieldRecorder.phase.value == FieldRecorder.Phase.RECORDING)
+    val isPreparingRecorder: StateFlow<Boolean> =
+        FieldRecorder.phase.map { it == FieldRecorder.Phase.PREPARING }
+            .stateIn(scope, SharingStarted.Eagerly, FieldRecorder.phase.value == FieldRecorder.Phase.PREPARING)
+    val recordingTime: StateFlow<String> =
+        FieldRecorder.tenths.map { AudioTimeFormat.tenthsToClock(it) }
+            .stateIn(scope, SharingStarted.Eagerly, AudioTimeFormat.tenthsToClock(FieldRecorder.tenths.value))
+    val liveAmplitude: StateFlow<Float> = FieldRecorder.amplitude
+    val isMicrophoneTaken: StateFlow<Boolean> = FieldRecorder.silenced
+    val recorderNotice: StateFlow<FieldRecorder.Notice?> = FieldRecorder.notice
 
-    private val _isPreparingRecorder = MutableStateFlow(false)
-    val isPreparingRecorder: StateFlow<Boolean> = _isPreparingRecorder.asStateFlow()
-
-    private val _recordingDurationTenths = MutableStateFlow(0)
-    val recordingDurationTenths: StateFlow<Int> = _recordingDurationTenths.asStateFlow()
-
-    private val _recordingTime = MutableStateFlow("00:00")
-    val recordingTime: StateFlow<String> = _recordingTime.asStateFlow()
-
-    // Live mic amplitude -- ONLY updated while actually recording (gated in startRecorderPolling
-    // below). Never drifts on its own; RecorderScreen's oscilloscope reads this stream directly.
-    private val _liveAmplitude = MutableStateFlow(0f)
-    val liveAmplitude: StateFlow<Float> = _liveAmplitude.asStateFlow()
+    private val _isExporting = MutableStateFlow(false)
+    val isExporting: StateFlow<Boolean> = _isExporting.asStateFlow()
 
     private var playerPollJob: Job? = null
-    private var recorderPollJob: Job? = null
 
     fun initTracks() {
         scope.launch(Dispatchers.IO) {
@@ -128,6 +128,7 @@ class AudioEngine(
         scope.launch(Dispatchers.IO) { refreshTrackListInternal() }
     }
 
+    @Synchronized
     private fun refreshTrackListInternal() {
         val syntheticDir = File(appContext.filesDir, "synthetic")
         val recordingsDir = File(appContext.filesDir, "recordings")
@@ -145,17 +146,18 @@ class AudioEngine(
                     "quark_diag.wav" -> "QUARK_DIAGNOSTICS.wav"
                     else -> file.name.uppercase()
                 }
-                list.add(AudioTrackInfo(title, file, true, durationTextFor(file)))
+                list.add(trackFor(title, file, true))
             }
         }
         if (recordingsDir.exists()) {
-            recordingsDir.listFiles()?.sortedByDescending { it.lastModified() }?.forEach { file ->
-                list.add(AudioTrackInfo(file.name.uppercase(), file, false, durationTextFor(file)))
+            recordingsDir.listFiles()?.filter { it != FieldRecorder.currentFile }
+                ?.sortedByDescending { it.lastModified() }?.forEach { file ->
+                list.add(trackFor(file.name.uppercase(), file, false))
             }
         }
         if (importedDir.exists()) {
             importedDir.listFiles()?.sortedByDescending { it.lastModified() }?.forEach { file ->
-                list.add(AudioTrackInfo(file.name.uppercase(), file, false, durationTextFor(file)))
+                list.add(trackFor(file.name.uppercase(), file, false))
             }
         }
 
@@ -168,13 +170,18 @@ class AudioEngine(
     fun importAudioFile(uri: Uri, fileName: String) {
         scope.launch(Dispatchers.IO) {
             try {
-                val importedDir = File(appContext.filesDir, "imported")
-                if (!importedDir.exists()) importedDir.mkdirs()
-                val destFile = File(importedDir, fileName)
-                appContext.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(destFile).use { output -> input.copyTo(output) }
+                val importedDir = File(appContext.filesDir, "imported").apply { mkdirs() }
+                val name = RecordingFiles.free(RecordingFiles.safeName(fileName), importedDir.list().orEmpty().toSet())
+                val part = File(appContext.cacheDir, "import.part")
+                try {
+                    appContext.contentResolver.openInputStream(uri)!!.use { input ->
+                        FileOutputStream(part).use { output -> input.copyTo(output) }
+                    }
+                    check(part.renameTo(File(importedDir, name))) { "could not store $name" }
+                } finally {
+                    part.delete()
                 }
-                log("SYS: IMPORTED AUDIO -> $fileName")
+                log("SYS: IMPORTED AUDIO -> $name")
                 refreshTrackListInternal()
             } catch (e: Exception) {
                 log("ERR: IMPORT FAILED -> ${e.localizedMessage}")
@@ -182,20 +189,26 @@ class AudioEngine(
         }
     }
 
-    private fun durationTextFor(file: File): String {
-        if (file.name == "field_log_01.wav") return "00:08"
-        if (file.name == "cosmic_static.wav") return "00:10"
-        if (file.name == "quark_diag.wav") return "00:06"
+    // Reading a length means opening the file, so each one is read once and remembered.
+    private val lengths = ConcurrentHashMap<String, String>()
+
+    private fun trackFor(title: String, file: File, synthetic: Boolean): AudioTrackInfo {
+        val key = "${file.path}|${file.length()}|${file.lastModified()}"
+        val length = lengths.getOrPut(key) { lengthOf(file) ?: "" }
+        return AudioTrackInfo(title, file, synthetic, length.ifEmpty { "DAMAGED" }, isPlayable = length.isNotEmpty())
+    }
+
+    /** Null when the file can't be opened. That used to be shown as 00:04. */
+    private fun lengthOf(file: File): String? {
         val mp = MediaPlayer()
         return try {
             mp.setDataSource(file.absolutePath)
             mp.prepare()
-            val text = AudioTimeFormat.millisToClock(mp.duration.toLong())
-            mp.release()
-            text
+            AudioTimeFormat.millisToClock(mp.duration.toLong())
         } catch (e: Exception) {
+            null
+        } finally {
             mp.release()
-            "00:04"
         }
     }
 
@@ -302,95 +315,35 @@ class AudioEngine(
         }
     }
 
-    // --- RECORDER ---
+    // --- RECORDER --- the recorder itself is FieldRecorder, which outlives this screen.
 
     fun startRecording() {
-        if (_isRecording.value || _isPreparingRecorder.value) return
-        scope.launch {
-            stopPlaybackInternal()
-            _isPreparingRecorder.value = true
+        if (FieldRecorder.phase.value != FieldRecorder.Phase.IDLE) return
+        stopPlaybackInternal()
+        RecorderService.start(appContext)
+    }
 
-            val recordingsDir = File(appContext.filesDir, "recordings")
-            val result = withContext(Dispatchers.IO) {
-                if (!recordingsDir.exists()) recordingsDir.mkdirs()
-                val count = (recordingsDir.listFiles()?.size ?: 0) + 1
-                val target = File(recordingsDir, "field_log_${"%03d".format(count)}.mp4")
-                runCatching {
-                    val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        MediaRecorder(appContext)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        MediaRecorder()
-                    }
-                    recorder.apply {
-                        setAudioSource(MediaRecorder.AudioSource.MIC)
-                        setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                        setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                        setOutputFile(target.absolutePath)
-                        prepare()
-                        start()
-                    }
-                    recorder to target
-                }.getOrNull()
+    fun stopRecording() = FieldRecorder.stop()
+
+    /** Copies every recording to the phone's Recordings folder, where uninstalling can't reach it. */
+    fun exportRecordings() {
+        if (!_isExporting.compareAndSet(false, true)) return
+        scope.launch(Dispatchers.IO) {
+            val busy = FieldRecorder.currentFile
+            val files = FieldRecorder.recordingsDir(appContext).listFiles().orEmpty().filter { it != busy }
+            val done = RecordingExport.copyAll(appContext, files)
+            _isExporting.value = false
+            val where = RecordingExport.FOLDER.trimEnd('/').uppercase()
+            when {
+                done.failed > 0 -> FieldRecorder.say("${done.failed} NOT COPIED, ${done.copied + done.already} IN $where", true)
+                files.isEmpty() -> FieldRecorder.say("NOTHING TO COPY YET", false)
+                else -> FieldRecorder.say("${done.copied + done.already} RECORDINGS IN $where", false)
             }
-
-            _isPreparingRecorder.value = false
-            if (result == null) {
-                log("ERR: RECORDER HARDWARE ALLOCATION FAILED")
-                return@launch
-            }
-
-            val (recorder, target) = result
-            mediaRecorder = recorder
-            recordingFile = target
-            _isRecording.value = true
-            _recordingDurationTenths.value = 0
-            _recordingTime.value = "00:00"
-            log("RECORDER: MIC ACTIVE -> WRITING ${target.name.uppercase()}")
-            startRecorderPolling()
         }
     }
 
-    fun stopRecording() {
-        if (!_isRecording.value) return
-        scope.launch {
-            recorderPollJob?.cancel()
-            val name = recordingFile?.name?.uppercase() ?: "FILE"
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    mediaRecorder?.stop()
-                    mediaRecorder?.release()
-                }
-            }
-            mediaRecorder = null
-            _isRecording.value = false
-            _liveAmplitude.value = 0f
-            log("RECORDER: FLUSHED BUFFER -> COMMITTED $name")
-            refreshTrackListInternal()
-        }
-    }
-
-    // Correctly gated already in the source app -- ported as-is. The `while (_isRecording.value)`
-    // guard is the entire contract: the instant recording stops, this loop exits and nothing keeps
-    // pushing values into _liveAmplitude. No idle-drift branch exists here or in RecorderScreen.
-    private fun startRecorderPolling() {
-        recorderPollJob?.cancel()
-        recorderPollJob = scope.launch {
-            while (_isRecording.value) {
-                delay(100)
-                _recordingDurationTenths.value += 1
-                _recordingTime.value = AudioTimeFormat.tenthsToClock(_recordingDurationTenths.value)
-                mediaRecorder?.let { mr ->
-                    try {
-                        val maxAmp = mr.maxAmplitude
-                        _liveAmplitude.value = (maxAmp.toFloat() / 32767f).coerceIn(0f, 1f)
-                    } catch (e: Exception) {
-                        // ignore transient state races
-                    }
-                }
-            }
-        }
-    }
+    /** The screen is going for good. A recording goes on without it, playback doesn't. */
+    fun release() = stopPlaybackInternal()
 
     // --- synthetic demo content (pure math -> WAV, no external deps) ---
 

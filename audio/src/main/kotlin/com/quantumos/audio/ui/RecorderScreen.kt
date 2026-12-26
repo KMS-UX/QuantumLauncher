@@ -73,8 +73,18 @@ fun RecorderScreen(
     val recordingTimeState by viewModel.engine.recordingTime.collectAsState()
     val trackListState by viewModel.engine.trackList.collectAsState()
 
+    val microphoneTaken by viewModel.engine.isMicrophoneTaken.collectAsState()
+    val noticeState by viewModel.engine.recorderNotice.collectAsState()
+    val isExportingState by viewModel.engine.isExporting.collectAsState()
+
+    // The recording's notification is the only STOP outside this screen. It records without it too.
+    val notificationPermission = rememberPermissionState(Manifest.permission.POST_NOTIFICATIONS)
+    fun record() {
+        viewModel.startRecording()
+        if (!notificationPermission.status.isGranted) notificationPermission.launchPermissionRequest()
+    }
     val recordPermission = rememberPermissionState(Manifest.permission.RECORD_AUDIO) { granted ->
-        if (granted) viewModel.startRecording() else viewModel.recordDenied()
+        if (granted) record() else viewModel.recordDenied()
     }
 
     // Oscilloscope trace memory -- the ONLY writer of this list is the effect below, and it is
@@ -182,7 +192,11 @@ fun RecorderScreen(
                 ) {
                     GlyphLabel(
                         glyph = if (isRecordingState) Glyph.Record else Glyph.Stop,
-                        text = if (isRecordingState) "REC ACTIVE" else "STANDBY",
+                        text = when {
+                            isRecordingState && microphoneTaken -> "MIC TAKEN, RECORDING SILENCE"
+                            isRecordingState -> "REC ACTIVE"
+                            else -> "STANDBY"
+                        },
                         tint = if (isRecordingState) Phosphor.Warn.copy(alpha = pulseAlpha) else themeColor,
                         font = Fonts.ChakraPetch,
                         fontSize = 10.sp,
@@ -219,7 +233,7 @@ fun RecorderScreen(
                         modifier = Modifier.size(width = 150.dp, height = 56.dp),
                     ) {
                         if (recordPermission.status.isGranted) {
-                            viewModel.startRecording()
+                            record()
                         } else {
                             recordPermission.launchPermissionRequest()
                         }
@@ -234,16 +248,36 @@ fun RecorderScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
-
+            // What became of the last recording or copy. It stays until the next one starts.
             Text(
-                text = "FIELD CAPTURE BUFFER HISTORY",
-                color = themeColor,
-                fontSize = 11.sp,
+                text = noticeState?.text.orEmpty(),
+                color = if (noticeState?.warn == true) Phosphor.Warn else themeColor,
+                fontSize = 10.sp,
                 fontFamily = Fonts.ChakraPetch,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 8.dp)
+                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "FIELD CAPTURE BUFFER HISTORY",
+                    color = themeColor,
+                    fontSize = 11.sp,
+                    fontFamily = Fonts.ChakraPetch,
+                    fontWeight = FontWeight.Bold
+                )
+                QuantumButton(
+                    if (isExportingState) "COPYING" else "COPY TO PHONE",
+                    themeColor, dimColor, Fonts.ChakraPetch,
+                    emphasis = ButtonEmphasis.SECONDARY,
+                    enabled = !isExportingState,
+                    fontSize = 10.sp,
+                ) { viewModel.exportRecordings() }
+            }
 
             LazyColumn(
                 modifier = Modifier
@@ -301,8 +335,8 @@ fun RecorderScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "SECURE LOG CH-MIC",
-                                        color = themeColor.copy(alpha = 0.5f),
+                                        text = if (fileInfo.isPlayable) "SECURE LOG CH-MIC" else "CANNOT BE PLAYED",
+                                        color = if (fileInfo.isPlayable) themeColor.copy(alpha = 0.5f) else Phosphor.Warn,
                                         fontSize = 9.sp,
                                         fontFamily = Fonts.ChakraPetch
                                     )

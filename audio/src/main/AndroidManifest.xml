@@ -6,11 +6,22 @@
          instrument console's AUDIO tile. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- RecorderService holds the microphone while the screen is off or another app is in front.
+         Without it, Android records silence and says nothing. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application>
         <activity
             android:name="com.quantumos.audio.AudioActivity"
             android:exported="false"
             android:enableOnBackInvokedCallback="true" />
+
+        <service
+            android:name="com.quantumos.audio.RecorderService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
     </application>
 
 </manifest>

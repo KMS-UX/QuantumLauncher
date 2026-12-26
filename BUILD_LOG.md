@@ -10,6 +10,37 @@ block at the end of every session.
 
 ---
 
+## Repair branch: nothing recorded or written gets lost (26 December 2026)
+
+From a full reading of the code at `9f5b3c0`. This branch holds the first repairs, for AUDIO and
+FILES. **Not tried on a phone yet.**
+
+**AUDIO**
+- The recorder no longer belongs to the screen. Leaving AUDIO, locking the unit or opening another
+  app doesn't end or silence it. A microphone service holds it, and its notification has STOP.
+- Recordings are `.aac` now, which stay playable when a crash or a flat battery cuts them off. They
+  are 48 kHz instead of 8 kHz, and named by date and time.
+- SAVED is shown only once the file is there. A full disk, a taken microphone and a recorder fault
+  each say so on the RECORDER screen.
+- COPY TO PHONE puts copies in the phone's `Recordings/QuantumOS`, which survives uninstalling.
+- A file that can't be played says so. It used to be listed as 00:04.
+
+**FILES**
+- A photo or any other file that isn't text no longer opens as text, so SAVE can't destroy it.
+  Shift-JIS files open and are saved as Shift-JIS.
+- A save replaces the old version only once the new one is written. On DEVICE the old version waits
+  in `ARCHIVE/RESCUED` until the new one has been read back.
+- A refused save keeps the editor open and says why. Leaving with unsaved edits asks first, and a
+  copy goes to `ARCHIVE/RESCUED` when Android puts the app in the background.
+- A new note is kept when its name is refused.
+- `rm` takes whole names, spaces included, and asks before it erases. Long press to delete works.
+- Folders are read off the screen's thread, with one question instead of five for each file.
+
+**Try first on the unit:** record, lock the screen, talk for a minute, unlock, STOP, play it. Then
+record, press HOME, come back. Then COPY TO PHONE and look in the phone's own Recordings folder.
+
+---
+
 ## ▶ RESUME HERE
 **Current milestone:** **CHECKPOINT β IS CUT.** FIELD NET was proven on hardware — the last unproven
 subsystem — and the four remaining items were built and closed.

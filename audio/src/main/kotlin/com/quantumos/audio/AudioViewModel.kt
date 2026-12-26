@@ -62,6 +62,16 @@ class AudioViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             engine.logEvents.collect { message -> addLog(message) }
         }
+        viewModelScope.launch { FieldRecorder.log.collect { addLog(it) } }
+        viewModelScope.launch {
+            FieldRecorder.finished.collect { saved ->
+                // Her line claims a saved file, so it waits until there is one.
+                if (saved) {
+                    setQuark(QuarkReflexPosture.HAPPY, "Audio buffer successfully committed to field recordings, Operator.")
+                }
+                engine.refreshTrackList()
+            }
+        }
         addLog("AUDIO: MODULE ONLINE. RECORDER CHANNEL DEFAULT.")
     }
 
@@ -109,10 +119,17 @@ class AudioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopRecording() {
         engine.stopRecording()
-        setQuark(QuarkReflexPosture.HAPPY, "Audio buffer successfully committed to field recordings, Operator.")
+    }
+
+    fun exportRecordings() = engine.exportRecordings()
+
+    override fun onCleared() {
+        engine.release()
+        super.onCleared()
     }
 
     fun recordDenied() {
+        FieldRecorder.say("NOT RECORDING // NO ACCESS TO THE MICROPHONE", warn = true)
         setQuark(QuarkReflexPosture.WARN, "ACCESS DENIED: microphone feed is blocked, Operator.")
     }
 

@@ -21,6 +21,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,13 +68,15 @@ fun FilesScreen(
     var activeChannel by remember { mutableStateOf(FileChannel.EXPLORER) }
 
     var showNewDirDialog by remember { mutableStateOf(false) }
-    var showNewFileDialog by remember { mutableStateOf(false) }
+    var showNewFileDialog by rememberSaveable { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var pendingDeleteFile by remember { mutableStateOf<FileItem?>(null) }
 
-    var inputDirName by remember { mutableStateOf("") }
-    var inputFileName by remember { mutableStateOf("") }
-    var inputFileContent by remember { mutableStateOf("") }
+    // Saveable, because turning the phone must not throw away a note that's being typed.
+    var inputDirName by rememberSaveable { mutableStateOf("") }
+    var inputFileName by rememberSaveable { mutableStateOf("") }
+    var inputFileContent by rememberSaveable { mutableStateOf("") }
+    var refusedName by rememberSaveable { mutableStateOf<String?>(null) }
 
     /*
      * BACK, AND WHY IT HAD TO BE HERE (Fold 6, Checkpoint beta).
@@ -103,7 +106,10 @@ fun FilesScreen(
     // into a sub-sector -- the value is unused; the SUBSCRIPTION is the point.
     @Suppress("UNUSED_VARIABLE")
     val currentPath by viewModel.currentPath.collectAsState()
-    val dialogUp = showNewDirDialog || showNewFileDialog || showDeleteConfirmDialog
+    val askingDiscard = viewModel.waitingForDiscard != null
+    val terminalPurge = viewModel.waitingForPurge
+    val dialogUp = showNewDirDialog || showNewFileDialog || showDeleteConfirmDialog ||
+        askingDiscard || terminalPurge != null
     val onExplorer = activeChannel == FileChannel.EXPLORER
     // With two panes the grid is on screen beside the document, so back means "go up a sector",
     // not "close the thing you can still see".
@@ -116,6 +122,8 @@ fun FilesScreen(
     ) {
         when {
             // Innermost first. A modal is a question; back answers it "no".
+            askingDiscard -> viewModel.answerDiscard(discard = false)
+            terminalPurge != null -> viewModel.answerPurge(purge = false)
             dialogUp -> {
                 showNewDirDialog = false
                 showNewFileDialog = false
@@ -227,12 +235,17 @@ fun FilesScreen(
             onNameChange = { inputDirName = it },
             onConfirm = {
                 if (inputDirName.isNotBlank()) {
-                    viewModel.createDirectory(inputDirName.trim())
-                    inputDirName = ""
-                    showNewDirDialog = false
+                    if (viewModel.createDirectory(inputDirName.trim())) {
+                        inputDirName = ""
+                        refusedName = null
+                        showNewDirDialog = false
+                    } else {
+                        refusedName = inputDirName.trim()
+                    }
                 }
             },
-            onDismiss = { showNewDirDialog = false }
+            refused = refusedName,
+            onDismiss = { showNewDirDialog = false; refusedName = null }
         )
     }
 
@@ -246,13 +259,19 @@ fun FilesScreen(
             onContentChange = { inputFileContent = it },
             onConfirm = {
                 if (inputFileName.isNotBlank()) {
-                    viewModel.createNewFile(inputFileName.trim(), inputFileContent)
-                    inputFileName = ""
-                    inputFileContent = ""
-                    showNewFileDialog = false
+                    // The text is cleared only once the file exists.
+                    if (viewModel.createNewFile(inputFileName.trim(), inputFileContent)) {
+                        inputFileName = ""
+                        inputFileContent = ""
+                        refusedName = null
+                        showNewFileDialog = false
+                    } else {
+                        refusedName = inputFileName.trim()
+                    }
                 }
             },
-            onDismiss = { showNewFileDialog = false }
+            refused = refusedName,
+            onDismiss = { showNewFileDialog = false; refusedName = null }
         )
     }
 
@@ -266,6 +285,33 @@ fun FilesScreen(
                 pendingDeleteFile = null
             },
             onDismiss = { showDeleteConfirmDialog = false }
+        )
+    }
+
+    if (terminalPurge != null) {
+        DeleteConfirmDialog(
+            dimColor = dimColor,
+            fileName = terminalPurge.name,
+            onConfirm = { viewModel.answerPurge(purge = true) },
+            onDismiss = { viewModel.answerPurge(purge = false) }
+        )
+    }
+
+    if (askingDiscard) {
+        QuantumDialog(
+            title = "UNSAVED EDITS",
+            color = Phosphor.Warn,
+            dimColor = dimColor,
+            font = Fonts.ChakraPetch,
+            message = "'${viewModel.selectedFile?.name.orEmpty()}' HAS EDITS THAT AREN'T SAVED. DISCARD THEM?",
+            actions = {
+                Action("KEEP EDITING", Phosphor.Warn, dimColor, Fonts.ChakraPetch, ButtonEmphasis.SECONDARY) {
+                    viewModel.answerDiscard(discard = false)
+                }
+                Action("DISCARD", Phosphor.Warn, dimColor, Fonts.ChakraPetch, ButtonEmphasis.WARN) {
+                    viewModel.answerDiscard(discard = true)
+                }
+            }
         )
     }
     }
@@ -327,6 +373,7 @@ private fun NewDirDialog(
     name: String,
     onNameChange: (String) -> Unit,
     onConfirm: () -> Unit,
+    refused: String?,
     onDismiss: () -> Unit
 ) {
     QuantumDialog(
@@ -334,6 +381,7 @@ private fun NewDirDialog(
         color = themeColor,
         dimColor = dimColor,
         font = Fonts.ChakraPetch,
+        message = refused?.let { "'$it' WAS REFUSED. IT MAY EXIST ALREADY." },
         content = {
             QuantumTextField(
                 value = name,
@@ -364,6 +412,7 @@ private fun NewFileDialog(
     onNameChange: (String) -> Unit,
     onContentChange: (String) -> Unit,
     onConfirm: () -> Unit,
+    refused: String?,
     onDismiss: () -> Unit
 ) {
     QuantumDialog(
@@ -371,6 +420,7 @@ private fun NewFileDialog(
         color = themeColor,
         dimColor = dimColor,
         font = Fonts.ChakraPetch,
+        message = refused?.let { "'$it' WAS REFUSED. IT MAY EXIST ALREADY. YOUR TEXT IS STILL HERE." },
         content = {
             Column {
                 QuantumTextField(

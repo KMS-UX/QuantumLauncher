@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import com.quantumos.files.viewmodel.FileItem
+import java.io.ByteArrayOutputStream
 import java.io.File
 import android.provider.DocumentsContract
 
@@ -51,8 +52,11 @@ interface StorageBackend {
     /** Parent of [dirId], or null at the root — the backend owns the "do not escape" rule. */
     fun parentOf(dirId: String): String?
 
-    fun readText(id: String): String?
-    fun writeText(id: String, content: String): Boolean
+    /** Null when it can't be read, or isn't text. */
+    fun readDocument(id: String): TextDocument?
+
+    /** False means that the file still holds what it held before, or that a copy is in RESCUED. */
+    fun writeBytes(id: String, content: ByteArray): Boolean
     fun createDir(parentId: String, name: String): Boolean
     fun createFile(parentId: String, name: String, content: String): Boolean
     fun delete(id: String): Boolean
@@ -88,7 +92,7 @@ class ArchiveBackend(private val root: File) : StorageBackend {
     override fun list(dirId: String): List<FileItem> {
         val dir = resolve(dirId)
         val entries = dir.listFiles() ?: return emptyList()
-        return entries.map { f ->
+        return entries.filterNot { SafeWrite.isUnfinished(it.name) }.map { f ->
             FileItem(
                 name = f.name,
                 path = idOf(f),
@@ -109,12 +113,12 @@ class ArchiveBackend(private val root: File) : StorageBackend {
         return idOf(parent)
     }
 
-    override fun readText(id: String): String? =
-        resolve(id).takeIf { it.exists() && !it.isDirectory }?.runCatching { readText() }?.getOrNull()
+    override fun readDocument(id: String): TextDocument? =
+        resolve(id).takeIf { it.isFile && it.length() <= TextCodec.MAX_BYTES }
+            ?.runCatching { readBytes() }?.getOrNull()?.let { TextCodec.decode(it) }
 
-    override fun writeText(id: String, content: String): Boolean =
-        resolve(id).takeIf { it.exists() && !it.isDirectory }
-            ?.runCatching { writeText(content); true }?.getOrDefault(false) ?: false
+    override fun writeBytes(id: String, content: ByteArray): Boolean =
+        resolve(id).takeIf { it.isFile }?.let { SafeWrite.replace(it, content) } ?: false
 
     override fun createDir(parentId: String, name: String): Boolean {
         val target = File(resolve(parentId), name)
@@ -124,11 +128,12 @@ class ArchiveBackend(private val root: File) : StorageBackend {
     override fun createFile(parentId: String, name: String, content: String): Boolean {
         val target = File(resolve(parentId), name)
         return if (target.exists()) false
-        else runCatching { target.writeText(content); true }.getOrDefault(false)
+        else SafeWrite.replace(target, content.toByteArray())
     }
 
     override fun delete(id: String): Boolean =
-        resolve(id).takeIf { it.exists() }?.deleteRecursively() ?: false
+        // Never the root itself, whatever the id says.
+        resolve(id).takeIf { it.exists() && it.canonicalFile != root.canonicalFile }?.deleteRecursively() ?: false
 
     override fun childId(dirId: String, name: String): String? =
         File(resolve(dirId), name).takeIf { it.exists() }?.let { idOf(it) }
@@ -154,6 +159,8 @@ class ArchiveBackend(private val root: File) : StorageBackend {
 class SafBackend(
     private val context: Context,
     private val treeUri: Uri?,
+    /** Where a file's old version waits while the new one is written. It's a folder in ARCHIVE. */
+    private val rescueDir: File,
 ) : StorageBackend {
 
     override val label = "DEVICE"
@@ -192,25 +199,41 @@ class SafBackend(
         val tree = treeUri ?: return null
         val root = rootDoc() ?: return null
         if (id.isEmpty() || id == rootId()) return root
+        // No falling back to the root: a delete or a new file must never land on another folder.
         return runCatching {
             val docId = DocumentsContract.getDocumentId(Uri.parse(id))
             DocumentFile.fromTreeUri(context, DocumentsContract.buildDocumentUriUsingTree(tree, docId))
-        }.getOrNull() ?: root
+        }.getOrNull()
     }
 
     override fun list(dirId: String): List<FileItem> {
+        val tree = treeUri ?: return emptyList()
         val dir = dirDoc(dirId) ?: return emptyList()
-        return runCatching { dir.listFiles() }.getOrNull().orEmpty().map { d ->
-            FileItem(
-                name = d.name ?: "?",
-                path = d.uri.toString(),
-                isDirectory = d.isDirectory,
-                size = d.length(),
-                lastModified = d.lastModified(),
-                permissions = if (d.isDirectory) "R-X" else if (d.canWrite()) "RW-" else "R--",
-                integrity = integrityFor(d.name ?: ""),
+        // One question for the whole folder. DocumentFile asks five for every file in it, which
+        // froze the screen on a camera folder.
+        return runCatching {
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(
+                tree, DocumentsContract.getDocumentId(dir.uri)
             )
-        }.sortedWith(compareBy({ !it.isDirectory }, { it.name }))
+            val found = ArrayList<FileItem>()
+            context.contentResolver.query(children, COLUMNS, null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val name = c.getString(1) ?: "?"
+                    val isDirectory = c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
+                    val canWrite = c.getInt(5) and DocumentsContract.Document.FLAG_SUPPORTS_WRITE != 0
+                    found += FileItem(
+                        name = name,
+                        path = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)).toString(),
+                        isDirectory = isDirectory,
+                        size = c.getLong(3),
+                        lastModified = c.getLong(4),
+                        permissions = if (isDirectory) "R-X" else if (canWrite) "RW-" else READ_ONLY,
+                        integrity = integrityFor(name),
+                    )
+                }
+            }
+            found
+        }.getOrNull().orEmpty().sortedWith(compareBy({ !it.isDirectory }, { it.name }))
     }
 
     /*
@@ -229,18 +252,44 @@ class SafBackend(
         return parents[dirId] ?: rootId()
     }
 
-    override fun readText(id: String): String? = runCatching {
-        context.contentResolver.openInputStream(Uri.parse(id))?.use {
-            it.readBytes().toString(Charsets.UTF_8)
+    override fun readDocument(id: String): TextDocument? = readBytes(id)?.let { TextCodec.decode(it) }
+
+    /** Null when it can't be read or is too big for the editor. */
+    private fun readBytes(id: String): ByteArray? = runCatching {
+        context.contentResolver.openInputStream(Uri.parse(id))?.use { input ->
+            val out = ByteArrayOutputStream()
+            val chunk = ByteArray(64 * 1024)
+            while (out.size() <= TextCodec.MAX_BYTES) {
+                val n = input.read(chunk)
+                if (n < 0) return@use out.toByteArray()
+                out.write(chunk, 0, n)
+            }
+            null
         }
     }.getOrNull()
 
-    override fun writeText(id: String, content: String): Boolean = runCatching {
-        // "wt" truncates. Without the t, a shorter edit leaves the tail of the previous content.
-        context.contentResolver.openOutputStream(Uri.parse(id), "wt")?.use {
-            it.write(content.toByteArray(Charsets.UTF_8))
+    /*
+     * Shared storage has no "replace in one step": opening a file for writing empties it first. So
+     * the old version goes to ARCHIVE/RESCUED before that, the new one is read back afterwards, and
+     * the copy is removed only when the two agree. If the unit dies in between, the copy is there.
+     */
+    override fun writeBytes(id: String, content: ByteArray): Boolean {
+        val before = readBytes(id) ?: return false
+        val name = runCatching { DocumentFile.fromSingleUri(context, Uri.parse(id))?.name }.getOrNull() ?: "file"
+        val rescue = File(rescueDir.apply { mkdirs() }, "${System.currentTimeMillis()}-$name")
+        if (!SafeWrite.replace(rescue, before)) return false
+        if (put(id, content)) {
+            rescue.delete()
+            return true
         }
-        true
+        if (put(id, before)) rescue.delete()
+        return false
+    }
+
+    /** Writes and reads back. "wt" empties the file first, so no tail of a longer version stays. */
+    private fun put(id: String, content: ByteArray): Boolean = runCatching {
+        context.contentResolver.openOutputStream(Uri.parse(id), "wt")!!.use { it.write(content) }
+        readBytes(id).contentEquals(content)
     }.getOrDefault(false)
 
     override fun createDir(parentId: String, name: String): Boolean {
@@ -253,10 +302,14 @@ class SafBackend(
         val dir = dirDoc(parentId) ?: return false
         if (runCatching { dir.findFile(name) }.getOrNull() != null) return false
         val made = runCatching { dir.createFile("text/plain", name) }.getOrNull() ?: return false
-        return writeText(made.uri.toString(), content)
+        if (put(made.uri.toString(), content.toByteArray())) return true
+        runCatching { made.delete() }
+        return false
     }
 
     override fun delete(id: String): Boolean {
+        // Never the mounted folder itself, whatever the id says.
+        if (id.isEmpty() || id == rootId()) return false
         // A delete has to work for files and folders alike, and only the tree-derived handle can
         // remove a folder -- so try that form, then the single-document one.
         val d = dirDoc(id) ?: runCatching {
@@ -269,7 +322,21 @@ class SafBackend(
         val dir = dirDoc(dirId) ?: return null
         return runCatching { dir.findFile(name) }.getOrNull()?.uri?.toString()
     }
+
+    private companion object {
+        val COLUMNS = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            DocumentsContract.Document.COLUMN_FLAGS,
+        )
+    }
 }
+
+/** What [FileItem.permissions] says for a file that can't be written. */
+const val READ_ONLY = "R--"
 
 // One integrity heuristic, shared, so the two roots do not drift into describing the same file
 // differently. It is cosmetic telemetry flavour and has never been a real checksum -- named here

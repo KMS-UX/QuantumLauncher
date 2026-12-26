@@ -31,6 +31,11 @@ class FilesActivity : ComponentActivity() {
         viewModel.startVitals()
     }
 
+    override fun onStop() {
+        super.onStop()
+        viewModel.keepDraft()
+    }
+
     override fun onPause() {
         super.onPause()
         viewModel.stopVitals()
@@ -58,7 +63,7 @@ class FilesActivity : ComponentActivity() {
             AppShell(
                 title = "Files",
                 themeColor = currentThemeColor,
-                onReturnHome = { finish() }
+                onReturnHome = { viewModel.orAskFirst { finish() } }
             ) { contentPadding ->
                 FilesScreen(
                     viewModel = viewModel,

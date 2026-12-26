@@ -228,7 +228,8 @@ private fun DocumentPane(
                     }
                     QuantumButton(
                         "EDIT", primaryColor, dimColor, Fonts.ChakraPetch,
-                    ) { viewModel.isEditingFile = true }
+                        enabled = viewModel.isDocumentEditable,
+                    ) { viewModel.startEditing() }
                     Spacer(modifier = Modifier.width(8.dp))
                     QuantumButton(
                         "DECRYPT AI", primaryColor, dimColor, Fonts.ChakraPetch,
@@ -241,10 +242,8 @@ private fun DocumentPane(
                     // uses for "this is the one" rather than a solid fill.
                     QuantumButton(
                         "SAVE", primaryColor, dimColor, Fonts.ChakraPetch, bracketed = true,
-                    ) {
-                        viewModel.saveFileEdits(currentSelected, viewModel.fileContentText)
-                        viewModel.isEditingFile = false
-                    }
+                        enabled = !viewModel.isSaving,
+                    ) { viewModel.saveOpenFile() }
                     Spacer(modifier = Modifier.width(8.dp))
                     QuantumButton(
                         "ABORT", primaryColor, dimColor, Fonts.ChakraPetch,
@@ -252,6 +251,16 @@ private fun DocumentPane(
                     ) { viewModel.abortEdits() }
                 }
             }
+        }
+
+        viewModel.saveProblem?.let {
+            Text(
+                "NOT SAVED // $it // YOUR EDITS ARE STILL HERE",
+                color = Phosphor.Warn,
+                fontFamily = Fonts.ChakraPetch,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -407,10 +416,29 @@ private fun SectorPane(
             }
         }
 
+        viewModel.openProblem?.let {
+            Text(
+                it,
+                color = Phosphor.Warn,
+                fontFamily = Fonts.ChakraPetch,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+
         Spacer(modifier = Modifier.height(8.dp))
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (files.isEmpty()) {
+            if (viewModel.isListing) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "READING SECTOR",
+                        color = dimColor,
+                        fontFamily = Fonts.ChakraPetch,
+                        fontSize = 14.sp
+                    )
+                }
+            } else if (files.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         text = "EMPTY SECTOR GRID",
@@ -481,8 +509,8 @@ fun FileGridCard(
     onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
+    // No onClick on the Surface itself: it took every touch, so the long press never arrived.
     Surface(
-        onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
             .height(110.dp)
