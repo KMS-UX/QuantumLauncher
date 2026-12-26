@@ -12,8 +12,8 @@ block at the end of every session.
 
 ## Repair branch: nothing recorded or written gets lost (26 December 2026)
 
-From a full reading of the code at `9f5b3c0`. This branch holds the first repairs, for AUDIO and
-FILES. **Not tried on a phone yet.**
+From a full reading of the code at `9f5b3c0`. This branch holds the first repairs: AUDIO, FILES,
+QUARK's crisis check and the satellite dates. **Not tried on a phone yet.**
 
 **AUDIO**
 - The recorder no longer belongs to the screen. Leaving AUDIO, locking the unit or opening another
@@ -36,6 +36,13 @@ FILES. **Not tried on a phone yet.**
 - A note typed in ALLOCATE FILE is kept until its file exists, and leaving FILES asks about it.
 - `rm` and `edit` take whole names, spaces included, and ask before they erase or replace. Long press to delete works.
 - Folders are read off the screen's thread, with one question instead of five for each file.
+
+**QUARK and satellites**
+- Words that say someone is in danger never reach the on-device model. The banked reply and the help
+  line answer them, in QUARK's screen and in FILES' chat, and Japanese, Chinese and curly
+  apostrophes are understood.
+- Satellite passes were worked out 364 or 365 days off. The date is right now, and tested against two
+  published ones.
 
 **GitHub's build:** its setup step asked for an Android package that Google has removed, so every build
 since then stops there. This branch asks for the right one. QUARK's engine was set to "the latest

@@ -228,4 +228,13 @@ class OrbitalTest {
         assertTrue(SatelliteRoster.isWatched("NOAA 19"))
         assertFalse(SatelliteRoster.isWatched("STARLINK-1234"))
     }
+
+    @Test
+    fun an_element_set_is_dated_to_the_right_day() {
+        // J2000.0, and the epoch of the ISS elements that are printed as the usual example.
+        assertEquals(2451545.0, OrbitalTime.julianDateOfTleEpoch(2000, 1.5), 1e-9)
+        assertEquals(2454730.01782528, OrbitalTime.julianDateOfTleEpoch(2008, 264.51782528), 1e-6)
+        // The last day of a leap year, one day before the next one starts.
+        assertEquals(1.0, OrbitalTime.julianDateOfTleEpoch(2025, 1.0) - OrbitalTime.julianDateOfTleEpoch(2024, 366.0), 1e-9)
+    }
 }

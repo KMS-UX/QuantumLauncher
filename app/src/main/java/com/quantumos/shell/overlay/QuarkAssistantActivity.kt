@@ -67,6 +67,7 @@ import android.net.Uri
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import com.quantumos.core.DistressCheck
 import com.quantumos.core.QuarkReflexPosture
 import com.quantumos.shell.ai.VoiceModelProvisioner
 import com.quantumos.quarkavatar.ui.QuarkProjection
@@ -598,7 +599,9 @@ class QuarkAssistantActivity : ComponentActivity() {
                             // there's a real model thinking. The kill switch (brief §4) is the only way
                             // back to the deterministic scripted loop.
                             FreeTextEntry(color = color, dimColor = dimColor, font = font) { input ->
-                                if (!killSwitchActive && brainLoaded) {
+                                // Words that say someone is in danger never go to the model. The banked
+                                // reply and the help line answer them, whatever else is loaded.
+                                if (!killSwitchActive && brainLoaded && !DistressCheck.matches(input)) {
                                     scope.launch {
                                         QuantumRuntime.playCue(SoundCue.KEY_TICK)
                                         // Set SCAN immediately — the model holds it for the full inference.

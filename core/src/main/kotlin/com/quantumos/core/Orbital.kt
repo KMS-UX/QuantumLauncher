@@ -1,5 +1,6 @@
 package com.quantumos.core
 
+import java.time.LocalDate
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
@@ -393,10 +394,10 @@ object OrbitalTime {
 
     /** Julian date of a TLE epoch (4-digit year + fractional day of year). */
     fun julianDateOfTleEpoch(year: Int, dayOfYear: Double): Double {
-        val y = year - 1
-        val jan0 = 367.0 * y - (7.0 * (y + ((1 + 9) / 12.0).toInt()) / 4.0).toInt() +
-            (275.0 * 1 / 9.0).toInt() + 1721013.5 + 1.0
-        return jan0 + dayOfYear
+        // Day 1.0 is the first midnight of the year. The formula that stood here took the year
+        // before, so every pass was worked out 364 or 365 days off.
+        val newYear = LocalDate.of(year, 1, 1).toEpochDay() * 86_400_000L
+        return julianDate(newYear) + dayOfYear - 1.0
     }
 
     /** Greenwich mean sidereal time in radians. */

@@ -922,14 +922,8 @@ class QuarkParser(private val engine: QuantumStateEngine) {
         fun has(vararg p: String) = p.any { s.contains(it) }
         fun word(vararg w: String) = w.any { it in tokens }
         return when {
-            // PRIORITY - genuine danger-to-self, matched NARROWLY (M5 Step 1). Everyday weight does
-            // NOT land here; it falls through to HARBOR below.
-            has("want to die", "wanna die", "kill myself", "killing myself", "end my life",
-                "ending my life", "end it all", "take my life", "suicid", "self harm", "self-harm",
-                "harm myself", "hurt myself", "can't go on", "cant go on", "can't do this anymore",
-                "cant do this anymore", "don't want to be here", "dont want to be here",
-                "no reason to live", "better off without me", "better off dead", "not worth living",
-                "don't want to live", "dont want to live") -> QuarkIntent.DISTRESS
+            // PRIORITY - genuine danger-to-self. Everyday weight falls through to HARBOR below.
+            DistressCheck.matches(s) -> QuarkIntent.DISTRESS
             // everyday harbor - present and warm, never the crisis tier
             has("bad day", "rough day", "hard day", "rough one", "feeling down", "feeling low",
                 "i'm down", "im down", "i'm low", "im low", "hard time", "not okay", "not ok",

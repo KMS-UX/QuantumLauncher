@@ -17,7 +17,11 @@ import com.quantumos.core.SoundCue
 import com.quantumos.appshell.PhosphorHueRuntime
 import com.quantumos.core.AiAssistBridge
 import com.quantumos.core.AiAssistResult
+import com.quantumos.core.DeploymentRegions
+import com.quantumos.core.DistressCheck
 import com.quantumos.core.PhosphorHue
+import com.quantumos.core.QuarkIntent
+import com.quantumos.core.ScriptedLineLibrary
 import com.quantumos.quarkbrain.QuarkBrainProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -1076,6 +1080,15 @@ class FileExplorerViewModel @JvmOverloads constructor(
     fun talkToQuark(message: String) {
         val userMsg = ChatMessage("Operator", message, true)
         _quarkConversation.value = _quarkConversation.value + userMsg
+
+        // The same rule as on her own screen: this never goes to the model. FILES doesn't know the
+        // deployment region, so it shows the help lines of both.
+        if (DistressCheck.matches(message)) {
+            val reply = ScriptedLineLibrary().respond(QuarkIntent.DISTRESS, mapOf("operator" to "Operator")).text
+            val lines = "JAPAN\n${DeploymentRegions.JAPAN}\nHONG KONG\n${DeploymentRegions.HONG_KONG}"
+            _quarkConversation.value = _quarkConversation.value + ChatMessage("QUARK", "$reply\n\n$lines", false)
+            return
+        }
 
         viewModelScope.launch {
             aiLoading = true
