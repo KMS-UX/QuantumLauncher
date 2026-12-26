@@ -51,7 +51,7 @@ class ArchiveBackendTest {
 
     @Test
     fun a_very_long_name_can_be_saved() {
-        val name = "長".repeat(83) + ".txt"
+        val name = "x".repeat(251) + ".txt"
         val archive = ArchiveBackend(folder.root)
         assertTrue(archive.createFile("", name, "first"))
         assertEquals(WriteResult.SAVED, archive.writeBytes(name, "second".toByteArray()))

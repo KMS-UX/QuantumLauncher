@@ -38,7 +38,8 @@ FILES. **Not tried on a phone yet.**
 - Folders are read off the screen's thread, with one question instead of five for each file.
 
 **GitHub's build:** its setup step asked for an Android package that Google has removed, so every build
-since then stops there. This branch asks for the right one.
+since then stops there. This branch asks for the right one. QUARK's engine was set to "the latest
+version", which can no longer be packaged by our build tool, so it's fixed to 0.13.1, the tested one.
 
 **Try first on the unit:** record, lock the screen, talk for a minute, unlock, STOP, play it. Then
 record, press HOME, come back. Then COPY TO PHONE and look in the phone's own Recordings folder.

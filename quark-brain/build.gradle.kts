@@ -38,7 +38,9 @@ dependencies {
     // QUARK on-device brain — Google AI Edge LiteRT-LM (Engine / Conversation API), the
     // Kotlin/Android binding for on-device Gemma 4 E2B-IT inference with .litertlm files.
     // Moved here verbatim from :app's build.gradle.kts (QUARK Phase 1) — same dependency, new home.
-    implementation("com.google.ai.edge.litertlm:litertlm-android:latest.release")
+    // A fixed version, the one QUARK was tried with. "latest.release" had moved on to 0.21.0, which
+    // this Android build tool (8.7.2) can't package, so nothing built any more.
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.13.1")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
 
