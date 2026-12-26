@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -248,6 +249,7 @@ private fun DocumentPane(
                     QuantumButton(
                         "ABORT", primaryColor, dimColor, Fonts.ChakraPetch,
                         emphasis = ButtonEmphasis.SECONDARY,
+                        enabled = !viewModel.isSaving,
                     ) { viewModel.abortEdits() }
                 }
             }
@@ -255,7 +257,7 @@ private fun DocumentPane(
 
         viewModel.saveProblem?.let {
             Text(
-                "NOT SAVED // $it // YOUR EDITS ARE STILL HERE",
+                "NOT SAVED // $it // YOUR EDITS ARE HERE",
                 color = Phosphor.Warn,
                 fontFamily = Fonts.ChakraPetch,
                 fontSize = 10.sp,
@@ -290,10 +292,12 @@ private fun DocumentPane(
                     modifier = Modifier.fillMaxSize().padding(16.dp),
                 )
             } else {
+                // Line by line, so a long file draws only what is on screen.
+                val lines = remember(viewModel.fileContentText) { viewModel.fileContentText.lines() }
                 LazyColumn(modifier = Modifier.padding(16.dp)) {
-                    item {
+                    items(lines) { line ->
                         Text(
-                            text = viewModel.fileContentText,
+                            text = line,
                             fontFamily = Fonts.ChakraPetch,
                             fontSize = 13.sp,
                             color = primaryColor,
@@ -370,7 +374,7 @@ private fun SectorPane(
 
         // Real storage can hand back a read-only tree. Say so rather than offering write
         // controls that fail silently.
-        if (onDevice && !viewModel.activeRootWritable) {
+        if (onDevice && !viewModel.isListing && !viewModel.activeRootWritable) {
             Text(
                 "READ-ONLY GRANT — WRITE CONTROLS DISABLED",
                 color = Phosphor.Warn,
@@ -414,6 +418,16 @@ private fun SectorPane(
                     )
                 }
             }
+        }
+
+        if (!onDevice && viewModel.rescuedCount > 0) {
+            Text(
+                "RESCUED HOLDS ${viewModel.rescuedCount} UNSAVED OR OLD VERSIONS",
+                color = dimColor,
+                fontFamily = Fonts.ChakraPetch,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(top = 4.dp),
+            )
         }
 
         viewModel.openProblem?.let {

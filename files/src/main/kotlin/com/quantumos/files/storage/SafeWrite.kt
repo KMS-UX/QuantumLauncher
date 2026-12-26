@@ -12,8 +12,11 @@ object SafeWrite {
 
     fun isUnfinished(name: String) = name.startsWith(".") && name.endsWith(SUFFIX)
 
+    /** Short whatever the name is, because a file name has a limit of its own. */
+    fun unfinished(target: File) = File(target.parentFile, ".${Integer.toHexString(target.name.hashCode())}$SUFFIX")
+
     fun replace(target: File, bytes: ByteArray): Boolean {
-        val fresh = File(target.parentFile, ".${target.name}$SUFFIX")
+        val fresh = unfinished(target)
         return runCatching {
             FileOutputStream(fresh).use {
                 it.write(bytes)

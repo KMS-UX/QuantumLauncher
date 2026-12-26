@@ -38,6 +38,8 @@ import com.quantumos.files.storage.SafBackend
 import com.quantumos.files.storage.SafeWrite
 import com.quantumos.files.storage.StorageBackend
 import com.quantumos.files.storage.TextCodec
+import com.quantumos.files.storage.TextEncoding
+import com.quantumos.files.storage.WriteResult
 
 /*
  * FileExplorerViewModel -- ported from the standalone QuantumFiles repo's viewmodel of the same
@@ -148,7 +150,10 @@ class FileExplorerViewModel @JvmOverloads constructor(
         get() = if (_useDeviceRoot.value && safBackend.isAvailable) safBackend else archive
 
     val activeRootLabel: String get() = backend.label
-    val activeRootWritable: Boolean get() = backend.isWritable
+
+    /** Asked once for each folder that's opened. Asking while drawing means asking storage each time. */
+    var activeRootWritable by mutableStateOf(true)
+        private set
 
     private fun loadGrantedTree(): Uri? =
         prefs.getString(KEY_TREE, null)?.let { runCatching { Uri.parse(it) }.getOrNull() }
@@ -194,7 +199,8 @@ class FileExplorerViewModel @JvmOverloads constructor(
     val currentPath: StateFlow<String> = _currentPath.asStateFlow()
 
     /** Breadcrumb for the header — the backend owns how a location is spelled. */
-    val displayPath: String get() = backend.displayPath(_currentPath.value)
+    var displayPath by mutableStateOf("")
+        private set
 
     /** Whether there is anywhere to go up TO. The backend owns the root containment rule. */
     val canNavigateUp: Boolean get() = backend.parentOf(_currentPath.value) != null
@@ -226,64 +232,116 @@ class FileExplorerViewModel @JvmOverloads constructor(
     var openProblem by mutableStateOf<String?>(null)
         private set
 
+    // The folder that _files shows. A different one starts empty, never with the last one's files.
+    private var listedDir: String? = null
     private var listing: Job? = null
+    private var opening: Job? = null
     private var batteryReceiver: BroadcastReceiver? = null
 
     // What storage holds for the open document, to tell whether there is anything to lose.
     private var savedText = ""
+    private var savedEncoding = TextCodec.UTF8
     val hasUnsavedEdits: Boolean get() = isEditingFile && fileContentText != savedText
 
-    /** What the Operator asked for while there were unsaved edits. The screen asks before it runs. */
-    var waitingForDiscard by mutableStateOf<(() -> Unit)?>(null)
+    /** The note being typed in ALLOCATE FILE. It stays until its file exists. */
+    var newNoteName by mutableStateOf("")
+    var newNoteText by mutableStateOf("")
+    var isNoteOpen by mutableStateOf(false)
+    private val hasUnsavedNote: Boolean get() = newNoteText.isNotBlank()
+
+    /** Why ALLOCATE FILE was refused. The note is still in the dialog while this is set. */
+    var noteProblem by mutableStateOf<String?>(null)
         private set
+
+    /** Something only the Operator can decide. The screen shows it over everything else. */
+    class Question(
+        val title: String,
+        val message: String,
+        val no: String,
+        val yes: String,
+        val onNo: () -> Unit = {},
+        val onYes: () -> Unit,
+    )
+
+    var question by mutableStateOf<Question?>(null)
+        private set
+
+    fun answer(yes: Boolean) {
+        val asked = question ?: return
+        question = null
+        if (yes) asked.onYes() else asked.onNo()
+    }
 
     /** Runs [action], or asks first when it would throw edits away. */
     fun orAskFirst(action: () -> Unit) {
-        if (hasUnsavedEdits) waitingForDiscard = action else action()
+        if (!hasUnsavedEdits) return action()
+        question = Question(
+            "UNSAVED EDITS", "'${selectedFile?.name.orEmpty()}' HAS EDITS THAT AREN'T SAVED. DISCARD THEM?",
+            no = "KEEP EDITING", yes = "DISCARD",
+        ) {
+            fileContentText = savedText
+            dropDraft(DOCUMENT)
+            action()
+        }
     }
 
-    fun answerDiscard(discard: Boolean) {
-        val action = waitingForDiscard
-        waitingForDiscard = null
-        if (!discard || action == null) return
-        fileContentText = savedText
-        dropDraft()
-        action()
+    val hasSomethingToLose: Boolean get() = hasUnsavedEdits || hasUnsavedNote
+
+    /** For leaving FILES, which would lose a typed note as well. */
+    fun orAskBeforeLeaving(leave: () -> Unit) = orAskFirst {
+        if (!hasUnsavedNote) {
+            leave()
+        } else {
+            question = Question(
+                "UNSAVED NOTE", "A NOTE IN ALLOCATE FILE ISN'T SAVED. DISCARD IT?",
+                no = "KEEP WRITING", yes = "DISCARD", onNo = { isNoteOpen = true },
+            ) {
+                forgetNote()
+                leave()
+            }
+        }
+    }
+
+    private fun forgetNote() {
+        newNoteName = ""
+        newNoteText = ""
+        isNoteOpen = false
+        dropDraft(NOTE)
     }
 
     private fun forgetDocument() {
+        opening?.cancel()
         selectedFile = null
         fileContentText = ""
         savedText = ""
+        savedEncoding = TextCodec.UTF8
         isEditingFile = false
         saveProblem = null
+        drafts.remove(DOCUMENT)
     }
 
-    // A copy of unsaved edits, because Android may close the app while it's in the background.
-    private var draft: File? = null
+    // Copies of unsaved text, because Android may close the app while it's in the background.
+    private val drafts = HashMap<String, File>()
 
-    /** The screen is no longer visible. Edits that aren't saved go to ARCHIVE/RESCUED. */
-    fun keepDraft() {
-        val document = selectedFile?.takeIf { hasUnsavedEdits } ?: return
-        val file = draft ?: File(rescueDir.apply { mkdirs() }, "${System.currentTimeMillis()}-draft-${document.name}")
-        if (SafeWrite.replace(file, fileContentText.toByteArray())) draft = file
+    /** The screen is no longer visible. Text that isn't saved goes to ARCHIVE/RESCUED. */
+    fun keepDrafts() {
+        if (hasUnsavedEdits) keepDraft(DOCUMENT, selectedFile?.name ?: "file", fileContentText)
+        if (hasUnsavedNote) keepDraft(NOTE, newNoteName.trim().takeIf { TerminalArgs.isPlainName(it) } ?: "note", newNoteText)
     }
 
-    private fun dropDraft() {
-        draft?.delete()
-        draft = null
+    private fun keepDraft(slot: String, name: String, text: String) {
+        val file = drafts[slot]
+            ?: File(rescueDir.apply { mkdirs() }, "${System.currentTimeMillis()}-draft-${name.takeLast(60)}")
+        if (SafeWrite.replace(file, text.toByteArray())) drafts[slot] = file
     }
 
-    /** What the terminal's `rm` wants to erase. The screen asks before anything happens. */
-    var waitingForPurge by mutableStateOf<FileItem?>(null)
+    private fun dropDraft(slot: String) {
+        drafts.remove(slot)?.delete()
+    }
+
+    /** How many texts wait in ARCHIVE/RESCUED from an earlier time. */
+    var rescuedCount by mutableStateOf(0)
         private set
-
-    fun answerPurge(purge: Boolean) {
-        val item = waitingForPurge
-        waitingForPurge = null
-        if (item == null) return
-        if (purge) deleteFileItem(item) else logTerminal("Purge of '${item.name}' called off.")
-    }
 
     // --- Command terminal state ---
     private val _terminalHistory = MutableStateFlow<List<String>>(emptyList())
@@ -311,6 +369,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
 
     init {
         setupDirectories()
+        rescuedCount = rescueDir.list()?.size ?: 0
         navigateToDir("")
         monitorBattery()
         logTerminal("QuantumOS FILES access system loaded.")
@@ -455,89 +514,111 @@ class FileExplorerViewModel @JvmOverloads constructor(
         val dir = _currentPath.value
         listing?.cancel()
         openProblem = null
+        if (dir != listedDir) _files.value = emptyList()
         isListing = true
         listing = viewModelScope.launch {
-            _files.value = withContext(Dispatchers.IO) { from.list(dir) }
+            val (path, writable, entries) = withContext(Dispatchers.IO) {
+                Triple(from.displayPath(dir), from.isWritable, from.list(dir))
+            }
+            displayPath = path
+            activeRootWritable = writable
+            _files.value = entries
+            listedDir = dir
             isListing = false
         }
     }
 
     // --- File manipulation operations ---
-    fun createDirectory(name: String): Boolean {
-        if (!TerminalArgs.isPlainName(name)) {
-            triggerQuarkFeedback(QuarkChatState.WARN, "'$name' can't be used as a name.")
-            return false
+    /** Null when it was made, else the reason. */
+    suspend fun createDirectory(name: String): String? = make(name) { to, dir -> to.createDir(dir, name) }
+
+    suspend fun createNewFile(name: String, content: String): String? =
+        make(name) { to, dir -> to.createFile(dir, name, content) }
+
+    private suspend fun make(name: String, how: (StorageBackend, String) -> Boolean): String? {
+        val to = backend
+        val dir = _currentPath.value
+        val problem = if (!TerminalArgs.isPlainName(name)) "'$name' CAN'T BE USED AS A NAME"
+        else withContext(Dispatchers.IO) {
+            when {
+                !to.isWritable -> "THIS ROOT IS READ-ONLY"
+                to.childId(dir, name) != null -> "'$name' EXISTS ALREADY"
+                !how(to, dir) -> "STORAGE REFUSED '$name'"
+                else -> null
+            }
         }
-        if (!backend.isWritable) {
-            triggerQuarkFeedback(QuarkChatState.WARN, "This root is read-only, Operator.")
-            return false
-        }
-        val ok = backend.createDir(_currentPath.value, name)
-        if (ok) {
+        if (problem == null) {
             loadFiles()
-            logTerminal("CREATED DIR: $name")
-            triggerQuarkFeedback(QuarkChatState.HAPPY, "Created directory '$name' successfully.")
+            logTerminal("CREATED: $name")
+            triggerQuarkFeedback(QuarkChatState.HAPPY, "Created '$name' successfully.")
         } else {
-            triggerQuarkFeedback(QuarkChatState.WARN, "Could not create '$name' — it may already exist.")
+            logTerminal("NOT CREATED: $problem")
+            triggerQuarkFeedback(QuarkChatState.WARN, "Could not create '$name'.")
         }
-        return ok
+        return problem
     }
 
-    fun createNewFile(name: String, content: String): Boolean {
-        if (!TerminalArgs.isPlainName(name)) {
-            triggerQuarkFeedback(QuarkChatState.WARN, "'$name' can't be used as a name.")
-            return false
+    fun saveNewNote() {
+        if (isSaving || newNoteName.isBlank()) return
+        val text = newNoteText
+        isSaving = true
+        viewModelScope.launch {
+            noteProblem = createNewFile(newNoteName.trim(), text)
+            isSaving = false
+            if (noteProblem == null && newNoteText == text) forgetNote()
         }
-        if (!backend.isWritable) {
-            triggerQuarkFeedback(QuarkChatState.WARN, "This root is read-only, Operator.")
-            return false
-        }
-        val ok = backend.createFile(_currentPath.value, name, content)
-        if (ok) {
-            loadFiles()
-            logTerminal("CREATED FILE: $name (${content.length} Bytes)")
-            triggerQuarkFeedback(QuarkChatState.HAPPY, "Saved file '$name' into memory.")
-        } else {
-            triggerQuarkFeedback(QuarkChatState.WARN, "Could not create '$name' — it may already exist.")
-        }
-        return ok
+    }
+
+    fun closeNote() {
+        isNoteOpen = false
+        noteProblem = null
     }
 
     /** Saves the open document. The editor closes only once the file is known to hold the text. */
-    fun saveOpenFile() {
+    fun saveOpenFile() = saveOpenFileAs(savedEncoding)
+
+    private fun saveOpenFileAs(encoding: TextEncoding) {
         val document = selectedFile ?: return
         if (isSaving) return
         val content = fileContentText
+        val bytes = TextCodec.encode(content, encoding)
+        if (bytes == null) {
+            question = Question(
+                "OTHER LETTERS",
+                "THIS FILE IS ${encoding.label}, WHICH CAN'T WRITE EVERY CHARACTER YOU TYPED. SAVE IT AS UTF-8?",
+                no = "KEEP EDITING", yes = "SAVE AS UTF-8",
+            ) { saveOpenFileAs(TextCodec.UTF8) }
+            return
+        }
         isSaving = true
         viewModelScope.launch {
-            saveProblem = write(document, content)
+            val problem = write(document, bytes)
             isSaving = false
-            if (saveProblem != null || selectedFile?.path != document.path) return@launch
+            if (selectedFile?.path != document.path) return@launch
+            saveProblem = problem
+            if (problem != null) return@launch
             savedText = content
-            dropDraft()
+            savedEncoding = encoding
+            dropDraft(DOCUMENT)
             // Typing may have gone on while it was being written.
             if (fileContentText == content) isEditingFile = false
         }
     }
 
-    /** Null when [fileItem] now holds [content], else the reason. The old version is then still there. */
-    private suspend fun write(fileItem: FileItem, content: String): String? {
+    /** Null when [fileItem] now holds [content], else the reason. */
+    private suspend fun write(fileItem: FileItem, content: ByteArray): String? {
         val to = backend
         val problem = withContext(Dispatchers.IO) {
-            val old = to.readDocument(fileItem.path)
-            when {
-                !to.isWritable || fileItem.permissions == READ_ONLY -> "THIS FILE IS READ-ONLY"
-                old == null -> "IT CAN'T BE READ AS TEXT ANY MORE"
-                !old.exact -> "ITS SPELLING CAN'T BE KEPT"
-                else -> {
-                    val bytes = TextCodec.encode(content, old.encoding) ?: content.toByteArray()
-                    if (to.writeBytes(fileItem.path, bytes)) null else "STORAGE REFUSED IT"
-                }
+            if (!to.isWritable || fileItem.permissions == READ_ONLY) return@withContext "THIS FILE IS READ-ONLY"
+            when (to.writeBytes(fileItem.path, content)) {
+                WriteResult.SAVED -> null
+                WriteResult.UNCHANGED -> "STORAGE REFUSED IT, THE OLD VERSION IS UNTOUCHED"
+                WriteResult.DAMAGED -> "STORAGE BROKE OFF, THE OLD VERSION IS IN ARCHIVE/RESCUED"
             }
         }
         if (problem == null) {
             loadFiles()
-            logTerminal("EDITED FILE: ${fileItem.name} (${content.length} characters)")
+            logTerminal("EDITED FILE: ${fileItem.name} (${content.size} Bytes)")
             triggerQuarkFeedback(QuarkChatState.HAPPY, "Updated sectors for '${fileItem.name}' file.")
         } else {
             logTerminal("NOT SAVED: ${fileItem.name}. $problem")
@@ -546,7 +627,38 @@ class FileExplorerViewModel @JvmOverloads constructor(
         return problem
     }
 
-    fun deleteFileItem(fileItem: FileItem) {
+    /** `edit` in the terminal replaces a whole file, so it takes only real text and asks first. */
+    private fun askToReplace(fileItem: FileItem, text: String) {
+        val from = backend
+        viewModelScope.launch {
+            val old = withContext(Dispatchers.IO) { from.readDocument(fileItem.path) }
+            val bytes = old?.takeIf { it.exact }?.let { TextCodec.encode(text, it.encoding) }
+            if (bytes == null) {
+                logTerminal("NOT SAVED: '${fileItem.name}' isn't text, or can't hold these characters.")
+                return@launch
+            }
+            question = Question(
+                "REPLACE TEXT", "REPLACE EVERYTHING IN '${fileItem.name}' (${old.text.length} CHARACTERS)?",
+                no = "ABORT", yes = "REPLACE", onNo = { logTerminal("Edit of '${fileItem.name}' called off.") },
+            ) {
+                viewModelScope.launch {
+                    if (write(fileItem, bytes) == null && fileItem.path == selectedFile?.path) openFile(fileItem)
+                }
+            }
+        }
+    }
+
+    /** Erasing is for good, so every way to it ends here. */
+    fun askToDelete(fileItem: FileItem) {
+        question = Question(
+            "PURGE SECTOR",
+            "PERMANENTLY ERASE '${fileItem.name}'" + (if (fileItem.isDirectory) " AND EVERYTHING IN IT" else "") +
+                " FROM $displayPath? THIS CANNOT BE UNDONE.",
+            no = "ABORT", yes = "PURGE", onNo = { logTerminal("Purge of '${fileItem.name}' called off.") },
+        ) { deleteFileItem(fileItem) }
+    }
+
+    private fun deleteFileItem(fileItem: FileItem) {
         val from = backend
         viewModelScope.launch {
             val deleted = withContext(Dispatchers.IO) { from.isWritable && from.delete(fileItem.path) }
@@ -566,15 +678,21 @@ class FileExplorerViewModel @JvmOverloads constructor(
         if (fileItem.isDirectory) return
         orAskFirst {
             val from = backend
-            viewModelScope.launch {
-                val document = withContext(Dispatchers.IO) { from.readDocument(fileItem.path) }
+            opening?.cancel()
+            opening = viewModelScope.launch {
+                val (document, writable) = withContext(Dispatchers.IO) {
+                    from.readDocument(fileItem.path) to (from.isWritable && fileItem.permissions != READ_ONLY)
+                }
+                opening = null // Done waiting, so forgetDocument() below must not stop this.
                 if (hasUnsavedEdits) return@launch // Typing began while a slow file was being read.
                 if (document != null) {
                     openProblem = null
                     forgetDocument()
                     fileContentText = document.text
                     savedText = document.text
-                    isDocumentEditable = document.exact && fileItem.permissions != READ_ONLY && from.isWritable
+                    savedEncoding = document.encoding
+                    isDocumentEditable =
+                        document.exact && writable && document.text.length <= TextCodec.MAX_EDIT_CHARS
                     selectedFile = fileItem
                     triggerQuarkFeedback(QuarkChatState.IDLE, "Viewing file: ${fileItem.name}")
                 } else {
@@ -708,6 +826,8 @@ class FileExplorerViewModel @JvmOverloads constructor(
         val rest = trimmed.substring(parts[0].length).trim()
 
         viewModelScope.launch {
+            // Right after `cd` the new folder may still be on its way. Nothing acts on the old one.
+            listing?.join()
             when (command) {
                 "help" -> {
                     logTerminal("QUANTUM SHELL RECON COMMANDS:")
@@ -715,7 +835,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
                     logTerminal("  cd <dir>            - Change path (use 'cd ..' to go up)")
                     logTerminal("  cat <file>          - Print file contents")
                     logTerminal("  create <file> <txt> - Create text document")
-                    logTerminal("  edit <file> <txt>   - Overwrite document data")
+                    logTerminal("  edit <file> <txt>   - Replace document data (asks first)")
                     logTerminal("  rm <file>           - Erase document or folder (asks first)")
                     logTerminal("  decrypt <file>      - Request QUARK AI analysis")
                     logTerminal("  quark <question>    - Prompt QUARK co-pilot dialogue")
@@ -747,7 +867,9 @@ class FileExplorerViewModel @JvmOverloads constructor(
                         // all (document URIs cannot be built by joining strings) -- and it fixes a
                         // pre-existing archive bug where `cd sub` only ever worked from the root,
                         // because the argument was resolved against the root every time.
-                        val childId = backend.childId(_currentPath.value, TerminalArgs.unquote(rest))
+                        val from = backend
+                        val dir = _currentPath.value
+                        val childId = withContext(Dispatchers.IO) { from.childId(dir, TerminalArgs.unquote(rest)) }
                         if (childId == null) {
                             logTerminal("Error: no such directory.")
                         } else {
@@ -765,9 +887,12 @@ class FileExplorerViewModel @JvmOverloads constructor(
                         if (text == null) {
                             logTerminal("Error: not readable as text.")
                         } else {
-                            logTerminal("--- PRINTING: ${fileItem.name} ---")
-                            text.lines().forEach { logTerminal(it) }
-                            logTerminal("---------------------------------")
+                            val lines = text.lines()
+                            logTerminal(
+                                listOf("--- PRINTING: ${fileItem.name} ---") + lines.take(CAT_LINES) +
+                                    if (lines.size > CAT_LINES) "--- ${lines.size - CAT_LINES} MORE LINES, OPEN IT IN EXPLORER ---"
+                                    else "---------------------------------"
+                            )
                         }
                     }
                 }
@@ -775,10 +900,8 @@ class FileExplorerViewModel @JvmOverloads constructor(
                     val typed = TerminalArgs.nameAndText(emptyList(), rest)
                     if (typed == null) {
                         logTerminal("Syntax: create <filename.txt> <content text...>")
-                    } else if (createNewFile(typed.first, typed.second)) {
-                        logTerminal("File '${typed.first}' allocated.")
                     } else {
-                        logTerminal("Error: File allocation failed.")
+                        createNewFile(typed.first, typed.second)
                     }
                 }
                 "edit" -> {
@@ -789,10 +912,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
                         fileItem == null || fileItem.isDirectory -> logTerminal("Error: no single file by that name.")
                         fileItem.path == selectedFile?.path && isEditingFile ->
                             logTerminal("Error: '${fileItem.name}' is open in the editor.")
-                        write(fileItem, typed.second) == null -> {
-                            logTerminal("File '${fileItem.name}' overwritten.")
-                            if (fileItem.path == selectedFile?.path) openFile(fileItem)
-                        }
+                        else -> askToReplace(fileItem, typed.second)
                     }
                 }
                 "rm" -> {
@@ -803,7 +923,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
                         logTerminal("Error: no single entry by that name.")
                     } else {
                         logTerminal("Confirm the purge of '${fileItem.name}' on screen.")
-                        waitingForPurge = fileItem
+                        askToDelete(fileItem)
                     }
                 }
                 "decrypt" -> {
@@ -861,8 +981,11 @@ class FileExplorerViewModel @JvmOverloads constructor(
         return withContext(Dispatchers.IO) { from.readDocument(fileItem.path)?.text }
     }
 
-    private fun logTerminal(line: String) {
-        _terminalHistory.value = _terminalHistory.value + "[${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())}] $line"
+    private fun logTerminal(line: String) = logTerminal(listOf(line))
+
+    private fun logTerminal(lines: List<String>) {
+        val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        _terminalHistory.value = _terminalHistory.value + lines.map { "[$time] $it" }
     }
 
     // --- AI assist bridge calls (Core Apps Fix-Pass, Decision 86 -- see class doc) ---
@@ -950,6 +1073,9 @@ class FileExplorerViewModel @JvmOverloads constructor(
 
     private companion object {
         const val KEY_TREE = "device_tree_uri"
+        const val DOCUMENT = "document"
+        const val NOTE = "note"
+        const val CAT_LINES = 500
     }
 
 }

@@ -21,6 +21,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,7 +37,7 @@ import com.quantumos.appshell.Glyph
 import com.quantumos.appshell.Phosphor
 import com.quantumos.appshell.QuantumIcon
 import com.quantumos.files.viewmodel.FileExplorerViewModel
-import com.quantumos.files.viewmodel.FileItem
+import kotlinx.coroutines.launch
 import com.quantumos.appshell.QuantumDialog
 import com.quantumos.appshell.QuantumTextField
 import com.quantumos.appshell.ButtonEmphasis
@@ -63,20 +64,16 @@ fun FilesScreen(
     viewModel: FileExplorerViewModel,
     themeColor: Color,
     dimColor: Color,
-    contentPadding: PaddingValues
+    contentPadding: PaddingValues,
+    onLeave: () -> Unit
 ) {
     var activeChannel by remember { mutableStateOf(FileChannel.EXPLORER) }
 
     var showNewDirDialog by remember { mutableStateOf(false) }
-    var showNewFileDialog by rememberSaveable { mutableStateOf(false) }
-    var showDeleteConfirmDialog by remember { mutableStateOf(false) }
-    var pendingDeleteFile by remember { mutableStateOf<FileItem?>(null) }
 
-    // Saveable, because turning the phone must not throw away a note that's being typed.
     var inputDirName by rememberSaveable { mutableStateOf("") }
-    var inputFileName by rememberSaveable { mutableStateOf("") }
-    var inputFileContent by rememberSaveable { mutableStateOf("") }
-    var refusedName by rememberSaveable { mutableStateOf<String?>(null) }
+    var dirProblem by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
     /*
      * BACK, AND WHY IT HAD TO BE HERE (Fold 6, Checkpoint beta).
@@ -106,10 +103,8 @@ fun FilesScreen(
     // into a sub-sector -- the value is unused; the SUBSCRIPTION is the point.
     @Suppress("UNUSED_VARIABLE")
     val currentPath by viewModel.currentPath.collectAsState()
-    val askingDiscard = viewModel.waitingForDiscard != null
-    val terminalPurge = viewModel.waitingForPurge
-    val dialogUp = showNewDirDialog || showNewFileDialog || showDeleteConfirmDialog ||
-        askingDiscard || terminalPurge != null
+    val question = viewModel.question
+    val dialogUp = showNewDirDialog || viewModel.isNoteOpen || question != null
     val onExplorer = activeChannel == FileChannel.EXPLORER
     // With two panes the grid is on screen beside the document, so back means "go up a sector",
     // not "close the thing you can still see".
@@ -118,17 +113,14 @@ fun FilesScreen(
 
     BackHandler(
         enabled = dialogUp || (onExplorer && viewModel.isEditingFile) ||
-            documentBlocksTheGrid || canUp || !onExplorer
+            documentBlocksTheGrid || canUp || !onExplorer || viewModel.hasSomethingToLose
     ) {
         when {
             // Innermost first. A modal is a question; back answers it "no".
-            askingDiscard -> viewModel.answerDiscard(discard = false)
-            terminalPurge != null -> viewModel.answerPurge(purge = false)
+            question != null -> viewModel.answer(yes = false)
             dialogUp -> {
                 showNewDirDialog = false
-                showNewFileDialog = false
-                showDeleteConfirmDialog = false
-                pendingDeleteFile = null
+                viewModel.closeNote()
             }
             // Editing is a deeper state than viewing: leave the editor, keep the document open.
             // Same call the ABORT control makes, so the two cannot drift apart.
@@ -137,7 +129,8 @@ fun FilesScreen(
             canUp -> viewModel.navigateUp()
             // A side channel returns to the explorer rather than out of the module -- the same
             // shape as backing out of the document, one level up.
-            else -> activeChannel = FileChannel.EXPLORER
+            !onExplorer -> activeChannel = FileChannel.EXPLORER
+            else -> viewModel.orAskBeforeLeaving(onLeave)
         }
     }
 
@@ -202,11 +195,8 @@ fun FilesScreen(
                     dimColor = dimColor,
                     onDecryptRequested = { activeChannel = FileChannel.DECRYPTOR },
                     onNewDirClick = { showNewDirDialog = true },
-                    onNewFileClick = { showNewFileDialog = true },
-                    onDeleteRequested = { file ->
-                        pendingDeleteFile = file
-                        showDeleteConfirmDialog = true
-                    }
+                    onNewFileClick = { viewModel.isNoteOpen = true },
+                    onDeleteRequested = { viewModel.askToDelete(it) }
                 )
                 FileChannel.TERMINAL -> TerminalView(
                     viewModel = viewModel,
@@ -234,82 +224,49 @@ fun FilesScreen(
             name = inputDirName,
             onNameChange = { inputDirName = it },
             onConfirm = {
-                if (inputDirName.isNotBlank()) {
-                    if (viewModel.createDirectory(inputDirName.trim())) {
+                scope.launch {
+                    dirProblem = viewModel.createDirectory(inputDirName.trim())
+                    if (dirProblem == null) {
                         inputDirName = ""
-                        refusedName = null
                         showNewDirDialog = false
-                    } else {
-                        refusedName = inputDirName.trim()
                     }
                 }
             },
-            refused = refusedName,
-            onDismiss = { showNewDirDialog = false; refusedName = null }
+            problem = dirProblem,
+            onDismiss = { showNewDirDialog = false; dirProblem = null }
         )
     }
 
-    if (showNewFileDialog) {
+    if (viewModel.isNoteOpen) {
         NewFileDialog(
             themeColor = themeColor,
             dimColor = dimColor,
-            name = inputFileName,
-            content = inputFileContent,
-            onNameChange = { inputFileName = it },
-            onContentChange = { inputFileContent = it },
-            onConfirm = {
-                if (inputFileName.isNotBlank()) {
-                    // The text is cleared only once the file exists.
-                    if (viewModel.createNewFile(inputFileName.trim(), inputFileContent)) {
-                        inputFileName = ""
-                        inputFileContent = ""
-                        refusedName = null
-                        showNewFileDialog = false
-                    } else {
-                        refusedName = inputFileName.trim()
-                    }
-                }
-            },
-            refused = refusedName,
-            onDismiss = { showNewFileDialog = false; refusedName = null }
+            name = viewModel.newNoteName,
+            content = viewModel.newNoteText,
+            onNameChange = { viewModel.newNoteName = it },
+            onContentChange = { viewModel.newNoteText = it },
+            onConfirm = { viewModel.saveNewNote() },
+            problem = viewModel.noteProblem,
+            // The text stays, and is there again when the dialog opens.
+            onDismiss = { viewModel.closeNote() }
         )
     }
 
-    if (showDeleteConfirmDialog) {
-        DeleteConfirmDialog(
-            dimColor = dimColor,
-            fileName = pendingDeleteFile?.name.orEmpty(),
-            onConfirm = {
-                pendingDeleteFile?.let { viewModel.deleteFileItem(it) }
-                showDeleteConfirmDialog = false
-                pendingDeleteFile = null
-            },
-            onDismiss = { showDeleteConfirmDialog = false }
-        )
-    }
-
-    if (terminalPurge != null) {
-        DeleteConfirmDialog(
-            dimColor = dimColor,
-            fileName = terminalPurge.name,
-            onConfirm = { viewModel.answerPurge(purge = true) },
-            onDismiss = { viewModel.answerPurge(purge = false) }
-        )
-    }
-
-    if (askingDiscard) {
+    if (question != null) {
+        // The destructive answer is the ONLY thing on --warn emphasis. Colouring the prose too
+        // leaves nothing louder for the button that actually erases something.
         QuantumDialog(
-            title = "UNSAVED EDITS",
+            title = question.title,
             color = Phosphor.Warn,
             dimColor = dimColor,
             font = Fonts.ChakraPetch,
-            message = "'${viewModel.selectedFile?.name.orEmpty()}' HAS EDITS THAT AREN'T SAVED. DISCARD THEM?",
+            message = question.message,
             actions = {
-                Action("KEEP EDITING", Phosphor.Warn, dimColor, Fonts.ChakraPetch, ButtonEmphasis.SECONDARY) {
-                    viewModel.answerDiscard(discard = false)
+                Action(question.no, Phosphor.Warn, dimColor, Fonts.ChakraPetch, ButtonEmphasis.SECONDARY) {
+                    viewModel.answer(yes = false)
                 }
-                Action("DISCARD", Phosphor.Warn, dimColor, Fonts.ChakraPetch, ButtonEmphasis.WARN) {
-                    viewModel.answerDiscard(discard = true)
+                Action(question.yes, Phosphor.Warn, dimColor, Fonts.ChakraPetch, ButtonEmphasis.WARN) {
+                    viewModel.answer(yes = true)
                 }
             }
         )
@@ -373,7 +330,7 @@ private fun NewDirDialog(
     name: String,
     onNameChange: (String) -> Unit,
     onConfirm: () -> Unit,
-    refused: String?,
+    problem: String?,
     onDismiss: () -> Unit
 ) {
     QuantumDialog(
@@ -381,7 +338,7 @@ private fun NewDirDialog(
         color = themeColor,
         dimColor = dimColor,
         font = Fonts.ChakraPetch,
-        message = refused?.let { "'$it' WAS REFUSED. IT MAY EXIST ALREADY." },
+        message = problem,
         content = {
             QuantumTextField(
                 value = name,
@@ -412,7 +369,7 @@ private fun NewFileDialog(
     onNameChange: (String) -> Unit,
     onContentChange: (String) -> Unit,
     onConfirm: () -> Unit,
-    refused: String?,
+    problem: String?,
     onDismiss: () -> Unit
 ) {
     QuantumDialog(
@@ -420,7 +377,7 @@ private fun NewFileDialog(
         color = themeColor,
         dimColor = dimColor,
         font = Fonts.ChakraPetch,
-        message = refused?.let { "'$it' WAS REFUSED. IT MAY EXIST ALREADY. YOUR TEXT IS STILL HERE." },
+        message = problem?.let { "$it. YOUR TEXT IS STILL HERE." },
         content = {
             Column {
                 QuantumTextField(
@@ -451,29 +408,6 @@ private fun NewFileDialog(
                 "ALLOCATE", themeColor, dimColor, Fonts.ChakraPetch,
                 enabled = name.isNotBlank(),
             ) { onConfirm() }
-        }
-    )
-}
-
-@Composable
-private fun DeleteConfirmDialog(
-    dimColor: Color,
-    fileName: String,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    // The destructive action is the ONLY thing on --warn here. The old version painted the title,
-    // the body text and the confirm button all warn-red, which spends the alert colour on prose and
-    // leaves nothing louder for the button that actually erases something.
-    QuantumDialog(
-        title = "PURGE SECTOR",
-        color = Phosphor.Warn,
-        dimColor = dimColor,
-        font = Fonts.ChakraPetch,
-        message = "PERMANENTLY ERASE '$fileName' FROM SECTOR MEMORY? THIS CANNOT BE UNDONE.",
-        actions = {
-            Action("ABORT", Phosphor.Warn, dimColor, Fonts.ChakraPetch, ButtonEmphasis.SECONDARY) { onDismiss() }
-            Action("PURGE", Phosphor.Warn, dimColor, Fonts.ChakraPetch, ButtonEmphasis.WARN) { onConfirm() }
         }
     )
 }

@@ -342,6 +342,19 @@ class AudioEngine(
         }
     }
 
+    fun deleteRecording(track: AudioTrackInfo) {
+        if (track.isSynthetic || track.file == FieldRecorder.currentFile) return
+        scope.launch {
+            if (_currentTrack.value?.file == track.file) {
+                stopPlaybackInternal()
+                _currentTrack.value = null
+            }
+            val gone = withContext(Dispatchers.IO) { track.file.delete() }
+            FieldRecorder.say(if (gone) "DELETED // ${track.title}" else "NOT DELETED // ${track.title}", warn = !gone)
+            refreshTrackList()
+        }
+    }
+
     /** The screen is going for good. A recording goes on without it, playback doesn't. */
     fun release() = stopPlaybackInternal()
 

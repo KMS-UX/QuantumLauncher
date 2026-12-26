@@ -33,7 +33,10 @@ object TerminalArgs {
             name = line.substring(1, end)
             text = line.substring(end + 1)
         } else {
-            name = names.filter { line.startsWith("$it ", ignoreCase = true) }.maxByOrNull { it.length }
+            val fits = names.filter { line.startsWith("$it ", ignoreCase = true) }
+            // What was typed exactly wins over the same name in other letter case.
+            name = fits.filter { line.startsWith(it) }.maxByOrNull { it.length }
+                ?: fits.maxByOrNull { it.length }
                 ?: line.substringBefore(' ')
             text = line.drop(name.length)
         }

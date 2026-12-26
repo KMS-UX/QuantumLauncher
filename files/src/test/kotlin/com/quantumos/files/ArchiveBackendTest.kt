@@ -2,6 +2,7 @@ package com.quantumos.files
 
 import com.quantumos.files.storage.ArchiveBackend
 import com.quantumos.files.storage.SafeWrite
+import com.quantumos.files.storage.WriteResult
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,19 +40,26 @@ class ArchiveBackendTest {
         val archive = ArchiveBackend(folder.root)
         assertTrue(archive.createFile("", "note.txt", "first"))
         // Something in the way of the new version stands in for a full disk.
-        val inTheWay = File(folder.root, ".note.txt.saving").apply { mkdir() }
+        val inTheWay = SafeWrite.unfinished(File(folder.root, "note.txt")).apply { mkdir() }
         File(inTheWay, "x").writeText("x")
-        assertFalse(archive.writeBytes("note.txt", "second".toByteArray()))
+        assertEquals(WriteResult.UNCHANGED, archive.writeBytes("note.txt", "second".toByteArray()))
         assertEquals("first", archive.readDocument("note.txt")!!.text)
         inTheWay.deleteRecursively()
-        assertTrue(archive.writeBytes("note.txt", "second".toByteArray()))
+        assertEquals(WriteResult.SAVED, archive.writeBytes("note.txt", "second".toByteArray()))
         assertArrayEquals("second".toByteArray(), File(folder.root, "note.txt").readBytes())
     }
 
     @Test
+    fun a_very_long_name_can_be_saved() {
+        val name = "長".repeat(83) + ".txt"
+        val archive = ArchiveBackend(folder.root)
+        assertTrue(archive.createFile("", name, "first"))
+        assertEquals(WriteResult.SAVED, archive.writeBytes(name, "second".toByteArray()))
+    }
+
+    @Test
     fun an_unfinished_save_is_not_listed() {
-        File(folder.root, ".note.txt.saving").writeText("half")
-        assertTrue(SafeWrite.isUnfinished(".note.txt.saving"))
+        SafeWrite.unfinished(File(folder.root, "note.txt")).writeText("half")
         assertTrue(ArchiveBackend(folder.root).list("").isEmpty())
     }
 

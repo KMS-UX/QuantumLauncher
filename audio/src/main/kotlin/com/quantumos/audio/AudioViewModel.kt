@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -64,12 +65,19 @@ class AudioViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch { FieldRecorder.log.collect { addLog(it) } }
         viewModelScope.launch {
-            FieldRecorder.finished.collect { saved ->
-                // Her line claims a saved file, so it waits until there is one.
-                if (saved) {
+            FieldRecorder.finished.collect { outcome ->
+                // Her line claims a whole file, so it waits until there is one.
+                if (outcome == FieldRecorder.Outcome.SAVED) {
                     setQuark(QuarkReflexPosture.HAPPY, "Audio buffer successfully committed to field recordings, Operator.")
                 }
                 engine.refreshTrackList()
+            }
+        }
+        viewModelScope.launch {
+            FieldRecorder.phase.drop(1).collect {
+                if (it == FieldRecorder.Phase.RECORDING) {
+                    setQuark(QuarkReflexPosture.SCAN, "Envelope active, Operator. Capturing sound frequencies.")
+                }
             }
         }
         addLog("AUDIO: MODULE ONLINE. RECORDER CHANNEL DEFAULT.")
@@ -114,8 +122,9 @@ class AudioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startRecording() {
         engine.startRecording()
-        setQuark(QuarkReflexPosture.SCAN, "Envelope active, Operator. Capturing sound frequencies.")
     }
+
+    fun deleteRecording(track: AudioTrackInfo) = engine.deleteRecording(track)
 
     fun stopRecording() {
         engine.stopRecording()

@@ -24,17 +24,21 @@ FILES. **Not tried on a phone yet.**
   each say so on the RECORDER screen.
 - COPY TO PHONE puts copies in the phone's `Recordings/QuantumOS`, which survives uninstalling.
 - A file that can't be played says so. It used to be listed as 00:04.
+- Tap a recording in the RECORDER list to erase it. It asks first.
 
 **FILES**
 - A photo or any other file that isn't text no longer opens as text, so SAVE can't destroy it.
-  Shift-JIS files open and are saved as Shift-JIS.
+  Shift-JIS files open and are saved as Shift-JIS. A character it lacks brings up a question.
 - A save replaces the old version only once the new one is written. On DEVICE the old version waits
   in `ARCHIVE/RESCUED` until the new one has been read back.
 - A refused save keeps the editor open and says why. Leaving with unsaved edits asks first, and a
   copy goes to `ARCHIVE/RESCUED` when Android puts the app in the background.
-- A new note is kept when its name is refused.
-- `rm` takes whole names, spaces included, and asks before it erases. Long press to delete works.
+- A note typed in ALLOCATE FILE is kept until its file exists, and leaving FILES asks about it.
+- `rm` and `edit` take whole names, spaces included, and ask before they erase or replace. Long press to delete works.
 - Folders are read off the screen's thread, with one question instead of five for each file.
+
+**GitHub's build:** its setup step asked for an Android package that Google has removed, so every build
+since then stops there. This branch asks for the right one.
 
 **Try first on the unit:** record, lock the screen, talk for a minute, unlock, STOP, play it. Then
 record, press HOME, come back. Then COPY TO PHONE and look in the phone's own Recordings folder.

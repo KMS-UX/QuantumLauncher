@@ -62,9 +62,10 @@ object FieldRecorder {
     private val _log = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val log: SharedFlow<String> = _log.asSharedFlow()
 
-    /** True for a recording that was saved, false for one that wasn't. */
-    private val _finished = MutableSharedFlow<Boolean>(extraBufferCapacity = 4)
-    val finished: SharedFlow<Boolean> = _finished.asSharedFlow()
+    enum class Outcome { SAVED, SAVED_IN_PART, LOST }
+
+    private val _finished = MutableSharedFlow<Outcome>(extraBufferCapacity = 4)
+    val finished: SharedFlow<Outcome> = _finished.asSharedFlow()
 
     /** The file being written. It isn't listed until it's done. */
     @Volatile
@@ -97,7 +98,7 @@ object FieldRecorder {
 
     private fun fail(reason: String) {
         say("NOT RECORDING // $reason", warn = true)
-        _finished.tryEmit(false)
+        _finished.tryEmit(Outcome.LOST)
     }
 
     /** Called by RecorderService once it holds the microphone. */
@@ -123,6 +124,8 @@ object FieldRecorder {
                 made.setOutputFile(target)
                 made.setOnErrorListener { _, what, extra -> stop("RECORDER FAULT $what/$extra") }
                 made.prepare()
+                // Before start(), or the first "you get silence" can be missed.
+                made.registerAudioRecordingCallback(worker, watcher)
                 made.start()
             }
             if (started.isFailure) {
@@ -134,36 +137,52 @@ object FieldRecorder {
             currentFile = target
             wasSilenced = false
             _silenced.value = false
-            runCatching { made.registerAudioRecordingCallback(worker, watcher) }
             _phase.value = Phase.RECORDING
             _log.tryEmit("RECORDER: MIC ACTIVE -> WRITING ${name.uppercase()}")
-            watch(made, dir)
+            checkSilence(made)
+            watch(made, target)
         }
     }
 
     private val watcher = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
-            val silent = configs.any { it.isClientSilenced }
-            if (silent == _silenced.value) return
-            _silenced.value = silent
-            wasSilenced = wasSilenced || silent
-            _log.tryEmit(if (silent) "RECORDER: MICROPHONE TAKEN, WRITING SILENCE" else "RECORDER: MICROPHONE BACK")
+            // Events of a recorder that is still starting are read again by checkSilence.
+            if (recorder != null) noteSilence(configs.any { it.isClientSilenced })
         }
     }
 
-    private fun watch(made: MediaRecorder, dir: File) {
+    /** Android reports changes only. A call that was already going on has to be asked about. */
+    private fun checkSilence(made: MediaRecorder) {
+        runCatching { made.activeRecordingConfiguration }.getOrNull()?.let { noteSilence(it.isClientSilenced) }
+    }
+
+    private fun noteSilence(silent: Boolean) {
+        if (silent == _silenced.value) return
+        _silenced.value = silent
+        wasSilenced = wasSilenced || silent
+        _log.tryEmit(if (silent) "RECORDER: MICROPHONE TAKEN, WRITING SILENCE" else "RECORDER: MICROPHONE BACK")
+    }
+
+    private fun watch(made: MediaRecorder, file: File) {
         val startedAt = SystemClock.elapsedRealtime()
         poll?.cancel()
         poll = scope.launch {
             var round = 0
+            var written = 0L
             while (isActive && recorder === made) {
                 delay(100)
                 // From the clock, not from counting rounds, which run late while the screen is off.
                 _tenths.value = ((SystemClock.elapsedRealtime() - startedAt) / 100).toInt()
                 _amplitude.value = runCatching { made.maxAmplitude / 32767f }.getOrDefault(0f).coerceIn(0f, 1f)
-                if (++round % 50 == 0 && dir.usableSpace < RecordingFiles.MIN_FREE_TO_CONTINUE) {
-                    stop("STORAGE IS FULL")
+                if (++round % 50 != 0) continue
+                checkSilence(made)
+                // The recorder doesn't report a failed write, so the file itself is asked.
+                val size = file.length()
+                when {
+                    file.usableSpace < RecordingFiles.MIN_FREE_TO_CONTINUE -> stop("STORAGE IS FULL")
+                    size <= written -> stop("NOTHING IS BEING WRITTEN")
                 }
+                written = size
             }
         }
     }
@@ -193,7 +212,13 @@ object FieldRecorder {
                 wasSilenced -> say("SAVED, PARTLY SILENT: MICROPHONE WAS TAKEN // $name", warn = true)
                 else -> say("SAVED // $name", warn = false)
             }
-            _finished.tryEmit(kept)
+            _finished.tryEmit(
+                when {
+                    !kept -> Outcome.LOST
+                    because != null || !clean || wasSilenced -> Outcome.SAVED_IN_PART
+                    else -> Outcome.SAVED
+                }
+            )
         }
     }
 }

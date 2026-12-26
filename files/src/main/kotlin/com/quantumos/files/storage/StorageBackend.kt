@@ -6,6 +6,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.quantumos.files.viewmodel.FileItem
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import android.provider.DocumentsContract
 
 /*
@@ -31,6 +32,16 @@ import android.provider.DocumentsContract
  * [FileItem.path] is the backend's own opaque ID: a root-relative path for ARCHIVE, a document URI
  * string for DEVICE. Nothing above this layer parses it, which is what lets the two coexist.
  */
+enum class WriteResult {
+    SAVED,
+
+    /** The file still holds what it held before. */
+    UNCHANGED,
+
+    /** The file may be broken. Its old version is in ARCHIVE/RESCUED. */
+    DAMAGED,
+}
+
 interface StorageBackend {
     /** Short name for the root selector. */
     val label: String
@@ -55,8 +66,7 @@ interface StorageBackend {
     /** Null when it can't be read, or isn't text. */
     fun readDocument(id: String): TextDocument?
 
-    /** False means that the file still holds what it held before, or that a copy is in RESCUED. */
-    fun writeBytes(id: String, content: ByteArray): Boolean
+    fun writeBytes(id: String, content: ByteArray): WriteResult
     fun createDir(parentId: String, name: String): Boolean
     fun createFile(parentId: String, name: String, content: String): Boolean
     fun delete(id: String): Boolean
@@ -117,8 +127,10 @@ class ArchiveBackend(private val root: File) : StorageBackend {
         resolve(id).takeIf { it.isFile && it.length() <= TextCodec.MAX_BYTES }
             ?.runCatching { readBytes() }?.getOrNull()?.let { TextCodec.decode(it) }
 
-    override fun writeBytes(id: String, content: ByteArray): Boolean =
-        resolve(id).takeIf { it.isFile }?.let { SafeWrite.replace(it, content) } ?: false
+    override fun writeBytes(id: String, content: ByteArray): WriteResult {
+        val target = resolve(id)
+        return if (target.isFile && SafeWrite.replace(target, content)) WriteResult.SAVED else WriteResult.UNCHANGED
+    }
 
     override fun createDir(parentId: String, name: String): Boolean {
         val target = File(resolve(parentId), name)
@@ -212,9 +224,7 @@ class SafBackend(
         // One question for the whole folder. DocumentFile asks five for every file in it, which
         // froze the screen on a camera folder.
         return runCatching {
-            val children = DocumentsContract.buildChildDocumentsUriUsingTree(
-                tree, DocumentsContract.getDocumentId(dir.uri)
-            )
+            val children = childrenOf(tree, dir)
             val found = ArrayList<FileItem>()
             context.contentResolver.query(children, COLUMNS, null, null, null)?.use { c ->
                 while (c.moveToNext()) {
@@ -273,35 +283,42 @@ class SafBackend(
      * the old version goes to ARCHIVE/RESCUED before that, the new one is read back afterwards, and
      * the copy is removed only when the two agree. If the unit dies in between, the copy is there.
      */
-    override fun writeBytes(id: String, content: ByteArray): Boolean {
-        val before = readBytes(id) ?: return false
+    override fun writeBytes(id: String, content: ByteArray): WriteResult {
+        val before = readBytes(id) ?: return WriteResult.UNCHANGED
         val name = runCatching { DocumentFile.fromSingleUri(context, Uri.parse(id))?.name }.getOrNull() ?: "file"
-        val rescue = File(rescueDir.apply { mkdirs() }, "${System.currentTimeMillis()}-$name")
-        if (!SafeWrite.replace(rescue, before)) return false
+        val rescue = File(rescueDir.apply { mkdirs() }, "${System.currentTimeMillis()}-${name.takeLast(60)}")
+        if (!SafeWrite.replace(rescue, before)) return WriteResult.UNCHANGED
         if (put(id, content)) {
             rescue.delete()
-            return true
+            return WriteResult.SAVED
         }
-        if (put(id, before)) rescue.delete()
-        return false
+        if (!put(id, before)) return WriteResult.DAMAGED
+        rescue.delete()
+        return WriteResult.UNCHANGED
     }
 
     /** Writes and reads back. "wt" empties the file first, so no tail of a longer version stays. */
     private fun put(id: String, content: ByteArray): Boolean = runCatching {
-        context.contentResolver.openOutputStream(Uri.parse(id), "wt")!!.use { it.write(content) }
+        context.contentResolver.openFileDescriptor(Uri.parse(id), "wt")!!.use { file ->
+            FileOutputStream(file.fileDescriptor).use {
+                it.write(content)
+                runCatching { it.fd.sync() } // A cloud folder hands out a pipe, which has nothing to sync.
+            }
+        }
         readBytes(id).contentEquals(content)
     }.getOrDefault(false)
 
     override fun createDir(parentId: String, name: String): Boolean {
         val dir = dirDoc(parentId) ?: return false
-        if (runCatching { dir.findFile(name) }.getOrNull() != null) return false
+        if (childId(parentId, name) != null) return false
         return runCatching { dir.createDirectory(name) }.getOrNull() != null
     }
 
     override fun createFile(parentId: String, name: String, content: String): Boolean {
         val dir = dirDoc(parentId) ?: return false
-        if (runCatching { dir.findFile(name) }.getOrNull() != null) return false
-        val made = runCatching { dir.createFile("text/plain", name) }.getOrNull() ?: return false
+        if (childId(parentId, name) != null) return false
+        // As "text/plain", the phone adds .txt to any name with another ending.
+        val made = runCatching { dir.createFile("application/octet-stream", name) }.getOrNull() ?: return false
         if (put(made.uri.toString(), content.toByteArray())) return true
         runCatching { made.delete() }
         return false
@@ -319,9 +336,22 @@ class SafBackend(
     }
 
     override fun childId(dirId: String, name: String): String? {
+        val tree = treeUri ?: return null
         val dir = dirDoc(dirId) ?: return null
-        return runCatching { dir.findFile(name) }.getOrNull()?.uri?.toString()
+        return runCatching {
+            context.contentResolver.query(childrenOf(tree, dir), COLUMNS, null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    if (c.getString(1) == name) {
+                        return@use DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)).toString()
+                    }
+                }
+                null
+            }
+        }.getOrNull()
     }
+
+    private fun childrenOf(tree: Uri, dir: DocumentFile): Uri =
+        DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(dir.uri))
 
     private companion object {
         val COLUMNS = arrayOf(

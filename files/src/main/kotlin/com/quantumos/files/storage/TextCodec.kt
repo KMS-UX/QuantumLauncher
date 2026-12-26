@@ -26,6 +26,9 @@ object TextCodec {
     /** Bigger files are left to other tools. An editor that holds a film in memory helps nobody. */
     const val MAX_BYTES = 2 * 1024 * 1024
 
+    /** Longer texts can be read here but not edited, because the editor holds them in one piece. */
+    const val MAX_EDIT_CHARS = 200_000
+
     val UTF8 = TextEncoding("UTF-8", Charsets.UTF_8)
     private val marked = listOf(
         TextEncoding("UTF-8", Charsets.UTF_8, byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())),

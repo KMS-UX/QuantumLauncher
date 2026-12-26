@@ -1,6 +1,7 @@
 package com.quantumos.audio.ui
 
 import android.Manifest
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.EaseInOutQuad
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -10,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +31,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -49,6 +53,8 @@ import com.quantumos.appshell.Glyph
 import com.quantumos.appshell.Phosphor
 import com.quantumos.appshell.PleaseStandbyCard
 import com.quantumos.appshell.QuantumIcon
+import com.quantumos.appshell.QuantumDialog
+import com.quantumos.audio.AudioTrackInfo
 import com.quantumos.audio.AudioViewModel
 import com.quantumos.appshell.GlyphLabel
 import com.quantumos.appshell.QuantumButton
@@ -76,6 +82,9 @@ fun RecorderScreen(
     val microphoneTaken by viewModel.engine.isMicrophoneTaken.collectAsState()
     val noticeState by viewModel.engine.recorderNotice.collectAsState()
     val isExportingState by viewModel.engine.isExporting.collectAsState()
+
+    var toDelete by remember { mutableStateOf<AudioTrackInfo?>(null) }
+    BackHandler(enabled = toDelete != null) { toDelete = null }
 
     // The recording's notification is the only STOP outside this screen. It records without it too.
     val notificationPermission = rememberPermissionState(Manifest.permission.POST_NOTIFICATIONS)
@@ -319,6 +328,7 @@ fun RecorderScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clickable(indication = null, interactionSource = null) { toDelete = fileInfo }
                                 .padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -354,6 +364,23 @@ fun RecorderScreen(
                     }
                 }
             }
+        }
+
+        toDelete?.let { track ->
+            QuantumDialog(
+                title = "RECORDING",
+                color = Phosphor.Warn,
+                dimColor = dimColor,
+                font = Fonts.ChakraPetch,
+                message = "ERASE '${track.title}' FOR GOOD? A COPY MADE WITH COPY TO PHONE STAYS.",
+                actions = {
+                    Action("KEEP", Phosphor.Warn, dimColor, Fonts.ChakraPetch, ButtonEmphasis.SECONDARY) { toDelete = null }
+                    Action("ERASE", Phosphor.Warn, dimColor, Fonts.ChakraPetch, ButtonEmphasis.WARN) {
+                        viewModel.deleteRecording(track)
+                        toDelete = null
+                    }
+                }
+            )
         }
 
         // Real async wait: mic hardware allocation (MediaRecorder.prepare()+start() on Dispatchers.IO).
