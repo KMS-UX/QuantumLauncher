@@ -84,6 +84,29 @@ record, press HOME, come back. Then COPY TO PHONE and look in the phone's own Re
 
 ---
 
+## Repair branch: warnings that are current, and for the right place (27 December 2026)
+
+RADIO's WX band, Japan. **Not tried on a phone yet.**
+
+- **The feed.** JMA moved its warnings on 28 May 2026, and the old address went on answering with that
+  day's list. The unit reads `bosai/warning/data/r8/{office}.json` now, a list with the last bulletin
+  of each kind, and knows the 2026 levels (level 4, the danger warning, is new). A code it doesn't know
+  is shown as `WARNING CODE nn`. A feed it can't read says so and is never "no warnings".
+- **Age.** Every area shows when it was last reported. After 48 hours that line turns to the warn colour
+  and says STALE. JMA reports changes, not by the clock, so a long calm can bring this up on a live feed.
+- **Place.** The hand-drawn boxes are gone. `JmaTowns.kt` has JMA's own box for each of its 1,805 towns,
+  so the right area is always among the answers. Near a border the unit says so and reads every area
+  in question. JMA AREA in the WX band sets one by hand; it never hides the area the position is in.
+- **Here or elsewhere.** Warnings that cover the position come first, others under ELSEWHERE with their
+  district. An Izu Islands advisory no longer reads like one for Shinjuku.
+- **Not covered:** river floods, which JMA files by river in a feed of its own. The panel says so.
+- Turning the phone keeps the weather and the station directory on the screen. Temperatures are rounded,
+  the wind's point is right at every bearing, and a long station search says how many it shows.
+
+To renew the town table: `https://www.jma.go.jp/bosai/common/const/class20relm.json` and `area.json`.
+
+---
+
 ## ▶ RESUME HERE
 **Current milestone:** **CHECKPOINT β IS CUT.** FIELD NET was proven on hardware — the last unproven
 subsystem — and the four remaining items were built and closed.

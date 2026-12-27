@@ -16,6 +16,13 @@ import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -24,13 +31,25 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.quantumos.appshell.ButtonEmphasis
 import com.quantumos.appshell.Fonts
 import com.quantumos.appshell.Phosphor
 import com.quantumos.appshell.QuantumButton
-import com.quantumos.core.AlertCoverage
+import com.quantumos.core.JmaArea
+import com.quantumos.core.JmaAreas
 import com.quantumos.core.RadioStation
+import com.quantumos.core.WxLine
+import com.quantumos.core.WxPanel
+import com.quantumos.core.WxRegion
 import com.quantumos.core.WxState
+import java.time.ZoneId
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+
+private const val SHOWN_RESULTS = 12
 
 /*
  * The live directory and the WX band.
@@ -110,7 +129,14 @@ fun DirectorySection(
             Text("SWEEPING BANDS — PLEASE STANDBY", color = bright, fontFamily = font, fontSize = 10.sp)
         }
 
-        results.take(12).forEach { st ->
+        if (results.size > SHOWN_RESULTS) {
+            Text(
+                "SHOWING $SHOWN_RESULTS OF ${results.size} — NARROW THE NAME FOR THE REST",
+                color = dim, fontFamily = font, fontSize = 9.sp,
+            )
+        }
+
+        results.take(SHOWN_RESULTS).forEach { st ->
             val pinned = isPinned(st.id)
             Column(
                 Modifier
@@ -149,20 +175,36 @@ fun DirectorySection(
  *
  * The forecast is real and global. ALERTS are not evenly available, and this panel's job is to never
  * let that gap read as "all clear" — the most dangerous possible misreport for a weather warning.
- * So the three cases are visibly different:
- *   - an official source that answered and found nothing: NO WARNINGS IN FORCE
- *   - an official source that could not be reached: the error, in --warn
- *   - no source for this region at all: the region named, and what is missing said out loud
+ *
+ * What the warnings part says is decided line by line in :core ([WxPanel]), where every case has its
+ * test: fresh, stale, partly read, unreachable, still being asked, near a border, elsewhere. This
+ * composable only draws the lines, so a new case can't be forgotten here.
  */
 @Composable
 fun WxSection(
     wx: WxState,
+    area: String?,
     bright: Color,
     dim: Color,
     onRefresh: () -> Unit,
+    onSetArea: (String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val font = Fonts.ChakraPetch
+
+    // A reading goes stale while it stands on the screen, so its age is taken again every minute, and
+    // at once on return to the app. Nothing runs while the screen isn't in front.
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner, wx) {
+        owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                now = System.currentTimeMillis()
+                delay(60_000)
+            }
+        }
+    }
+
     Column(
         modifier
             .fillMaxWidth()
@@ -181,22 +223,29 @@ fun WxSection(
             wx.loading -> Text("READING ATMOSPHERE — PLEASE STANDBY", color = bright, fontFamily = font, fontSize = 10.sp)
             r != null -> {
                 Text(
-                    "${r.temperatureC.toInt()}°C  ·  ${r.condition}",
+                    "${whole(r.temperatureC)}°C  ·  ${r.condition}",
                     color = bright, fontFamily = font, fontSize = 18.sp, fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "FEELS ${r.feelsLikeC.toInt()}°C · HUMIDITY ${r.humidityPercent}% · " +
-                        "WIND ${r.windKph.toInt()} KM/H ${r.windCardinal}",
+                    "FEELS ${whole(r.feelsLikeC)}°C · HUMIDITY ${r.humidityPercent}% · " +
+                        "WIND ${whole(r.windKph)} KM/H ${r.windCardinal}",
                     color = dim, fontFamily = font, fontSize = 10.sp
                 )
                 Text(
-                    "PRESSURE ${r.pressureHpa.toInt()} HPA · PRECIP ${r.precipitationMm} MM",
+                    "PRESSURE ${whole(r.pressureHpa)} HPA · PRECIP ${r.precipitationMm} MM",
                     color = dim, fontFamily = font, fontSize = 10.sp
                 )
+                wx.readAtMs?.let { at ->
+                    val old = now - at > WxPanel.STALE_READING_MS
+                    Text(
+                        "READ ${WxPanel.age(now - at)}",
+                        color = if (old) Phosphor.Warn else dim, fontFamily = font, fontSize = 9.sp
+                    )
+                }
             }
             else -> Text(
-                wx.error ?: "NO READING",
+                wx.forecastError ?: "NO READING",
                 color = Phosphor.Warn, fontFamily = font, fontSize = 10.sp
             )
         }
@@ -205,66 +254,20 @@ fun WxSection(
         Text("// WARNINGS", color = dim, fontFamily = font, fontSize = 10.sp)
         Spacer(Modifier.height(4.dp))
 
-        val src = wx.alertSource
+        val lines = remember(wx, now) { WxPanel.lines(wx, now, ZoneId.systemDefault()) }
+        lines.forEach { WxLineRow(it, bright, dim) }
 
-        // A forced region says so, first and in --warn: everything below it describes somewhere the
-        // Operator may not be standing.
-        if (wx.regionForced) {
-            Text(
-                "REGION FORCED IN CONFIG — ${wx.region.label}, NOT YOUR POSITION",
-                color = Phosphor.Warn, fontFamily = font, fontSize = 9.sp,
-            )
-            Spacer(Modifier.height(4.dp))
-        }
-
-        /*
-         * FOUR OUTCOMES, FOUR LINES. This branch collapsed three of them into one on the first
-         * hardware outing: Japan's feed became fetchable, but the rendering was still keyed on
-         * OFFICIAL, so a fetched-and-empty BEST_EFFORT result fell to the final `else` and printed
-         * its SOURCE NOTE -- a label, with no verdict about warnings anywhere in it. Fetched and
-         * empty, never fetched, and fetched-but-unreadable all looked identical, which is the exact
-         * collapse the WxState type was built to prevent.
-         *
-         * The distinction that matters is between what a source SAID and what is TRUE:
-         * "NO WARNINGS IN FORCE" is a claim only Hong Kong's documented API has standing to make.
-         */
-        when {
-            wx.alerts.isNotEmpty() -> wx.alerts.forEach { a ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                    Text(a.name, color = Phosphor.Warn, fontFamily = font, fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Text(a.level, color = Phosphor.Warn, fontFamily = font, fontSize = 9.sp)
-                }
-            }
-
-            // Asked, answered, and entitled to be believed.
-            wx.alertsAreAuthoritative -> Text(
-                "NO WARNINGS IN FORCE — ${src?.note ?: ""}",
-                color = bright, fontFamily = font, fontSize = 10.sp
-            )
-
-            // Asked and answered, by a feed that may be incomplete. REPORTED, not IN FORCE.
-            wx.alertsCheckedButUnofficial -> Column {
-                Text(
-                    "NO WARNINGS REPORTED",
-                    color = bright, fontFamily = font, fontSize = 10.sp
-                )
-                Text(
-                    "BEST EFFORT — ${src?.note ?: ""} — MAY BE INCOMPLETE",
-                    color = dim, fontFamily = font, fontSize = 9.sp
-                )
-            }
-
-            // A source exists and we could not read it. Must never read as "nothing in force".
-            wx.alertsUnreadable -> Text(
-                wx.error ?: "ALERT FEED UNREACHABLE — WARNING STATE UNKNOWN",
-                color = Phosphor.Warn, fontFamily = font, fontSize = 10.sp
-            )
-
-            // No source at all for this region, which is a fact rather than a failure.
-            else -> Text(
-                src?.note ?: "NO ALERT SOURCE FOR THIS REGION — FORECAST ONLY",
-                color = dim, fontFamily = font, fontSize = 10.sp
+        // Only Japan is filed by area. With no reading at all the choice is offered too: it is one of
+        // the ways to get one without a position.
+        val source = wx.alertSource
+        if (source == null || source.region == WxRegion.JAPAN || area != null) {
+            Spacer(Modifier.height(10.dp))
+            WxAreaPicker(
+                area = area,
+                near = source?.targets.orEmpty().mapNotNull { JmaAreas.byCode(it.office) },
+                bright = bright,
+                dim = dim,
+                onSetArea = onSetArea,
             )
         }
 
@@ -277,3 +280,85 @@ fun WxSection(
         ) { onRefresh() }
     }
 }
+
+@Composable
+private fun WxLineRow(line: WxLine, bright: Color, dim: Color) {
+    val font = Fonts.ChakraPetch
+    val alarm = line.tone == WxLine.Tone.ALARM
+    val color = when (line.tone) {
+        WxLine.Tone.BRIGHT -> bright
+        WxLine.Tone.DIM -> dim
+        WxLine.Tone.WARN, WxLine.Tone.ALARM -> Phosphor.Warn
+    }
+    Row(Modifier.fillMaxWidth().padding(vertical = if (alarm) 2.dp else 1.dp)) {
+        Text(
+            line.text,
+            color = color,
+            fontFamily = font,
+            fontSize = if (alarm) 11.sp else 9.sp,
+            fontWeight = if (alarm) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.weight(1f),
+        )
+        if (line.trailing.isNotEmpty()) {
+            Spacer(Modifier.width(8.dp))
+            Text(line.trailing, color = color, fontFamily = font, fontSize = 9.sp)
+        }
+    }
+}
+
+/*
+ * The warning area, set by hand. It settles which side of a border the unit is on, and gives a unit
+ * with no position fix something to read. The areas the last reading was about come first.
+ */
+@Composable
+private fun WxAreaPicker(
+    area: String?,
+    near: List<JmaArea>,
+    bright: Color,
+    dim: Color,
+    onSetArea: (String?) -> Unit,
+) {
+    val font = Fonts.ChakraPetch
+    var open by rememberSaveable { mutableStateOf(false) }
+    val chosen = JmaAreas.byCode(area)
+
+    QuantumButton(
+        "JMA AREA: " + (chosen?.label ?: "AUTO"),
+        bright, dim, font,
+        emphasis = ButtonEmphasis.SECONDARY,
+        fontSize = 9.sp,
+        modifier = Modifier.fillMaxWidth(),
+    ) { open = !open }
+    if (!open) return
+
+    fun pick(code: String?) {
+        open = false
+        onSetArea(code)
+    }
+    Spacer(Modifier.height(6.dp))
+    QuantumButton(
+        "AUTO — FROM POSITION", bright, dim, font,
+        fontSize = 9.sp,
+        modifier = Modifier.fillMaxWidth(),
+    ) { pick(null) }
+
+    (near + (JmaAreas.ALL - near.toSet())).chunked(2).forEach { pair ->
+        Row(
+            Modifier.fillMaxWidth().padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            pair.forEach { option ->
+                QuantumButton(
+                    option.label, bright, dim, font,
+                    emphasis = if (option in near) ButtonEmphasis.PRIMARY else ButtonEmphasis.SECONDARY,
+                    fontSize = 9.sp,
+                    modifier = Modifier.weight(1f),
+                ) { pick(option.code) }
+            }
+            if (pair.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+/** To the nearest whole number. Cutting the decimals off read 27.9 as 27 and -0.9 as 0. */
+private fun whole(value: Double): String = if (value.isNaN()) "--" else value.roundToInt().toString()
