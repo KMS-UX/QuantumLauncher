@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -23,18 +24,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.quantumos.optics.SpoolLog
-import com.quantumos.optics.capture.redevelopJpegFile
-import com.quantumos.optics.capture.triggerHapticFeedback
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import com.quantumos.appshell.QuantumButton
 import com.quantumos.appshell.ButtonEmphasis
 import com.quantumos.appshell.Fonts
@@ -43,17 +38,14 @@ import com.quantumos.appshell.Fonts
 fun ChemicalDevelopingConsole(
     log: SpoolLog,
     themeColor: Color,
+    isSaving: Boolean,
     onDismiss: () -> Unit,
-    onSaveFinished: () -> Unit
+    onFix: (contrast: Float, exposureOffset: Float, grainDensity: Float) -> Unit
 ) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    
-    var contrast by remember { mutableStateOf(1.0f) }
-    var exposureOffset by remember { mutableStateOf(0.0f) }
-    var grainDensity by remember { mutableStateOf(1.0f) }
-    
-    var isSaving by remember { mutableStateOf(false) }
+    // Kept when the unit is turned, and new for each frame.
+    var contrast by rememberSaveable(log.id) { mutableStateOf(1.0f) }
+    var exposureOffset by rememberSaveable(log.id) { mutableStateOf(0.0f) }
+    var grainDensity by rememberSaveable(log.id) { mutableStateOf(1.0f) }
     
     // Stepped/discrete "chemical bath" flutter -- static at rest between ticks,
     // not a smooth continuous ambient loop. Flips between two fixed scales on a
@@ -120,7 +112,7 @@ fun ChemicalDevelopingConsole(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                "DARKROOM EMULSION CHEMICAL BALANCES",
+                                "SAVES A NEW PHOTO // THIS ONE STAYS AS IT IS",
                                 color = themeColor.copy(alpha = 0.6f),
                                 fontSize = 8.sp,
                                 fontWeight = FontWeight.Bold
@@ -189,23 +181,7 @@ fun ChemicalDevelopingConsole(
                                 isSaving = isSaving,
                                 themeColor = themeColor,
                                 onCancel = onDismiss,
-                                onApply = {
-                                    isSaving = true
-                                    coroutineScope.launch(Dispatchers.IO) {
-                                        redevelopJpegFile(
-                                            context = context,
-                                            uri = Uri.parse(log.uriString),
-                                            contrast = contrast,
-                                            exposureOffset = exposureOffset,
-                                            grainDensity = grainDensity
-                                        )
-                                        withContext(Dispatchers.Main) {
-                                            isSaving = false
-                                            triggerHapticFeedback(context)
-                                            onSaveFinished()
-                                        }
-                                    }
-                                }
+                                onApply = { onFix(contrast, exposureOffset, grainDensity) }
                             )
                         }
                     }
@@ -258,23 +234,7 @@ fun ChemicalDevelopingConsole(
                                 isSaving = isSaving,
                                 themeColor = themeColor,
                                 onCancel = onDismiss,
-                                onApply = {
-                                    isSaving = true
-                                    coroutineScope.launch(Dispatchers.IO) {
-                                        redevelopJpegFile(
-                                            context = context,
-                                            uri = Uri.parse(log.uriString),
-                                            contrast = contrast,
-                                            exposureOffset = exposureOffset,
-                                            grainDensity = grainDensity
-                                        )
-                                        withContext(Dispatchers.Main) {
-                                            isSaving = false
-                                            triggerHapticFeedback(context)
-                                            onSaveFinished()
-                                        }
-                                    }
-                                }
+                                onApply = { onFix(contrast, exposureOffset, grainDensity) }
                             )
                         }
                     }
@@ -355,6 +315,7 @@ fun ChemicalActionsSection(
         QuantumButton(
             "ABORT BATH", themeColor, themeColor.copy(alpha = 0.6f), Fonts.ChakraPetch,
             emphasis = ButtonEmphasis.SECONDARY,
+            enabled = !isSaving,
             modifier = Modifier.weight(1f),
         ) { onCancel() }
 
