@@ -1,5 +1,8 @@
 package com.quantumos.core
 
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
@@ -68,6 +71,13 @@ object FieldCipher {
         if (format.needsPassphrase && passphrase.isEmpty()) {
             return CipherResult(format, "PASSPHRASE REQUIRED FOR ${format.label}.", false)
         }
+        if (format == CipherFormat.MORSE) {
+            // Leaving them out changed the message: 5:30 went out as 530, and a Chinese line as nothing.
+            val unsendable = morseUnsendable(plaintext)
+            if (unsendable.isNotEmpty()) {
+                return CipherResult(format, "MORSE HAS NO SIGN FOR: ${unsendable.take(12).joinToString(" ")}", false)
+            }
+        }
         return runCatching {
             val out = when (format) {
                 CipherFormat.BASE64 -> b64Encode(plaintext.toByteArray(Charsets.UTF_8))
@@ -105,10 +115,13 @@ object FieldCipher {
             }.getOrElse {
                 CipherResult(
                     format,
-                    if (format == CipherFormat.AES_GCM)
-                        "DECRYPT FAILED: wrong passphrase, or the payload was altered."
-                    else
-                        "DECODE FAILED: payload does not match ${format.label}.",
+                    when {
+                        format == CipherFormat.AES_GCM ->
+                            "DECRYPT FAILED: wrong passphrase, or the payload was altered."
+                        it is CharacterCodingException ->
+                            "DECODE FAILED: ${format.label} is valid, but its bytes are not text."
+                        else -> "DECODE FAILED: payload does not match ${format.label}."
+                    },
                     false
                 )
             }
@@ -130,7 +143,9 @@ object FieldCipher {
     private fun autoDetect(payload: String): CipherResult? {
         if (payload.matches(Regex("^[.\\-/\\s]+$"))) {
             runCatching { decodeAs(CipherFormat.MORSE, payload, "") }
-                .onSuccess { return CipherResult(CipherFormat.MORSE, it, true) }
+                .onSuccess {
+                    if (it.isNotBlank() && MORSE_UNKNOWN !in it) return CipherResult(CipherFormat.MORSE, it, true)
+                }
         }
         val compact = payload.replace(Regex("\\s"), "")
         if (compact.matches(Regex("^[0-9a-fA-F]+$")) && compact.length % 2 == 0 && compact.isNotEmpty()) {
@@ -150,27 +165,42 @@ object FieldCipher {
      * an AES payload (which is base64 on the wire) and hands the Operator binary noise labelled as
      * a decoded message.
      */
-    private fun String.isPrintable(): Boolean =
+    internal fun String.isPrintable(): Boolean =
         isNotEmpty() && none { it.isISOControl() && it != '\n' && it != '\r' && it != '\t' }
 
     private fun decodeAs(format: CipherFormat, payload: String, passphrase: String): String =
         when (format) {
             CipherFormat.BASE64 ->
-                String(b64Decode(payload.replace(Regex("\\s"), "")), Charsets.UTF_8)
-            CipherFormat.HEX -> {
-                val clean = payload.replace(Regex("\\s"), "")
-                require(clean.length % 2 == 0) { "odd-length hex payload" }
-                String(
-                    ByteArray(clean.length / 2) { clean.substring(it * 2, it * 2 + 2).toInt(16).toByte() },
-                    Charsets.UTF_8
-                )
-            }
+                strictText(base64Bytes(payload))
+            CipherFormat.HEX -> strictText(hexBytes(payload))
             CipherFormat.ROT13 -> rot13(payload)
             CipherFormat.MORSE -> decodeMorse(payload)
             CipherFormat.AES_GCM -> decryptAes(payload, passphrase)
         }
 
     // ---------------------------------------------------------------- primitives
+
+    internal fun base64Bytes(payload: String): ByteArray = b64Decode(payload.replace(Regex("\\s"), ""))
+
+    internal fun hexBytes(payload: String): ByteArray {
+        val clean = payload.replace(Regex("\\s"), "")
+        require(clean.length % 2 == 0) { "odd-length hex payload" }
+        require(clean.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) { "not hex" }
+        return ByteArray(clean.length / 2) { clean.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+    }
+
+    /**
+     * These bytes as UTF-8 text, or a [CharacterCodingException] if they aren't text.
+     *
+     * The usual String constructor swaps in a replacement sign and carries on, so any four letters
+     * "decoded" as BASE64.
+     */
+    internal fun strictText(bytes: ByteArray): String =
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes))
+            .toString()
 
     // ROT13 is its own inverse, which is why encode and decode share this.
     internal fun rot13(s: String): String = s.map { c ->
@@ -184,14 +214,27 @@ object FieldCipher {
     internal fun decodeMorse(payload: String): String =
         payload.trim().split("/").joinToString(" ") { word ->
             word.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-                .joinToString("") { MORSE_DECODE[it]?.toString() ?: "?" }
+                .joinToString("") { MORSE_DECODE[it]?.toString() ?: MORSE_UNKNOWN }
         }
 
     internal fun encodeMorse(text: String): String =
-        text.trim().uppercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+        morseReady(text).split(Regex("\\s+")).filter { it.isNotBlank() }
             .joinToString(" / ") { word ->
                 word.mapNotNull { MORSE_ENCODE[it] }.joinToString(" ")
             }
+
+    /** Keyboards put in curly quotes and long dashes by themselves; Morse has the plain ones. */
+    private fun morseReady(text: String): String = text.trim().uppercase()
+        .replace('\u2019', '\'').replace('\u2018', '\'')
+        .replace('\u201C', '"').replace('\u201D', '"')
+        .replace('\u2013', '-').replace('\u2014', '-')
+
+    /** Every character Morse can't carry, once each, whole codepoints so an emoji stays one sign. */
+    private fun morseUnsendable(text: String): List<String> =
+        morseReady(text).codePoints().toArray().toList().distinct()
+            .filter { !Character.isWhitespace(it) }
+            .map { String(Character.toChars(it)) }
+            .filter { it.length > 1 || it[0] !in MORSE_ENCODE }
 
     // Pure JDK Base64 (java.util, not android.util) — :core carries no Android dependency.
     private fun b64Encode(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
@@ -232,6 +275,9 @@ object FieldCipher {
         return SecretKeySpec(key, "AES")
     }
 
+    /** Stands for a sign Morse doesn't have. Not a bare "?", which is a Morse character itself. */
+    internal const val MORSE_UNKNOWN = "[?]"
+
     private val MORSE_DECODE: Map<String, Char> = mapOf(
         ".-" to 'A', "-..." to 'B', "-.-." to 'C', "-.." to 'D', "." to 'E',
         "..-." to 'F', "--." to 'G', "...." to 'H', ".." to 'I', ".---" to 'J',
@@ -240,7 +286,11 @@ object FieldCipher {
         "..-" to 'U', "...-" to 'V', ".--" to 'W', "-..-" to 'X', "-.--" to 'Y',
         "--.." to 'Z', "-----" to '0', ".----" to '1', "..---" to '2', "...--" to '3',
         "....-" to '4', "....." to '5', "-...." to '6', "--..." to '7',
-        "---.." to '8', "----." to '9'
+        "---.." to '8', "----." to '9',
+        ".-.-.-" to '.', "--..--" to ',', "..--.." to '?', ".----." to '\'', "-.-.--" to '!',
+        "-..-." to '/', "-.--." to '(', "-.--.-" to ')', ".-..." to '&', "---..." to ':',
+        "-.-.-." to ';', "-...-" to '=', ".-.-." to '+', "-....-" to '-', "..--.-" to '_',
+        ".-..-." to '"', "...-..-" to '$', ".--.-." to '@'
     )
 
     private val MORSE_ENCODE: Map<Char, String> = MORSE_DECODE.entries.associate { it.value to it.key }

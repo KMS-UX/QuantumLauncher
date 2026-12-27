@@ -39,6 +39,32 @@ class FieldCipherTest {
     }
 
     @Test
+    fun `morse carries punctuation`() {
+        val text = "MEET AT 5:30, NOT 6. GRID 3.5/7?"
+        val enc = FieldCipher.encode(CipherFormat.MORSE, text)
+        assertTrue(enc.success, enc.output)
+        assertEquals(text, FieldCipher.decode(enc.output, CipherFormat.MORSE).output)
+        // What a phone keyboard makes of "don't".
+        assertEquals("DON'T", FieldCipher.decode(FieldCipher.encode(CipherFormat.MORSE, "don\u2019t").output).output)
+    }
+
+    @Test
+    fun `morse refuses what it cannot carry instead of leaving it out`() {
+        for ((text, missing) in listOf("CAF\u00C9 5" to "\u00C9", "\u5317\u5DBA OK" to "\u5317 \u5DBA")) {
+            val enc = FieldCipher.encode(CipherFormat.MORSE, text)
+            assertFalse(enc.success, text)
+            assertTrue(enc.output.endsWith(missing), enc.output)
+        }
+    }
+
+    @Test
+    fun `bytes that are not text are a failure, not a line of replacement signs`() {
+        assertFalse(FieldCipher.decode("/9j/4AAQ", CipherFormat.BASE64).success)
+        assertFalse(FieldCipher.decode("ffd8ffe0", CipherFormat.HEX).success)
+        assertFalse(FieldCipher.decode("TEST").success)
+    }
+
+    @Test
     fun `aes round-trips with the right passphrase`() {
         val enc = FieldCipher.encode(CipherFormat.AES_GCM, plain, "correct horse")
         assertTrue(enc.success, enc.output)

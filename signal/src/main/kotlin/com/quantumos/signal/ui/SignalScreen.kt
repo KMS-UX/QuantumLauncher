@@ -44,18 +44,24 @@ import com.quantumos.appshell.Phosphor
 import com.quantumos.appshell.PleaseStandbyCard
 import com.quantumos.appshell.QuantumIcon
 import com.quantumos.appshell.SegmentedGauge
-import com.quantumos.core.FieldDecodeResult
+import com.quantumos.core.FieldSignalFormat
 import com.quantumos.signal.GaugeReading
+import com.quantumos.signal.GuessResult
 import com.quantumos.signal.SignalSensors
+import com.quantumos.signal.SignalUiState
 import com.quantumos.signal.SignalViewModel
+import com.quantumos.signal.canGuess
 import com.quantumos.appshell.GlyphLabel
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 /*
  * SignalScreen -- SIGNAL's main content (Task Brief §2). Four segmented gauges (cellular/wifi/GPS/
  * Bluetooth) in the exact Vitality-panel visual language (SegmentedGauge, shared from :app-shell, not
  * reimplemented), a rolling event-driven sparkline, an explicit RUN SCAN action, and the offline field
  * decoder ported from RADIO's removed cryptographic decoder (docs/future-signal/radio-decoder.md) --
- * interaction shape only, no AI/network backend.
+ * interaction shape only, no network backend.
  *
  * SignalSensors owns the real platform listeners and is started/stopped by this Composable's own
  * lifecycle (DisposableEffect below) -- nothing runs while this screen is closed (zero idle poll,
@@ -182,7 +188,7 @@ fun SignalScreen(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .clickable { viewModel.runScan() }
+                    .clickable { viewModel.runScan(sensors::reread) }
                     .border(width = 1.dp, color = themeColor, shape = CutCornerShape(4.dp))
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
@@ -196,6 +202,15 @@ fun SignalScreen(
                     fontWeight = FontWeight.Bold
                 )
             }
+            state.lastScanMs?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "LAST SCAN ${SCAN_TIME.format(Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()))}",
+                    color = themeColorDim,
+                    fontFamily = Fonts.ChakraPetch,
+                    fontSize = 10.sp
+                )
+            }
         }
 
         Spacer(Modifier.height(18.dp))
@@ -203,11 +218,10 @@ fun SignalScreen(
         Spacer(Modifier.height(10.dp))
 
         FieldDecoderPane(
-            input = state.decoderInput,
+            state = state,
             onInputChange = viewModel::updateDecoderInput,
-            isDecoding = state.isDecoding,
-            result = state.decodeResult,
             onRunDecode = viewModel::runDecode,
+            onRequestGuess = viewModel::requestGuess,
             bright = themeColor,
             dim = themeColorDim,
             warn = warnColor
@@ -298,14 +312,15 @@ private fun Sparkline(points: List<Int>, color: Color, dimColor: Color, modifier
 
 // The offline field decoder -- ported interaction shape from RADIO's removed cryptographic decoder
 // (docs/future-signal/radio-decoder.md): custom input -> RUN DECODE -> stepped beat -> result. Real
-// local decoding only (com.quantumos.core.FieldDecoder) -- no Gemini call, no network.
+// local decoding only (com.quantumos.core.FieldDecoder) -- no Gemini call, no network. The on-device
+// model comes in only as an AI GUESS that the Operator asks for, in its own box and never in the
+// bright colour of a decode.
 @Composable
 private fun FieldDecoderPane(
-    input: String,
+    state: SignalUiState,
     onInputChange: (String) -> Unit,
-    isDecoding: Boolean,
-    result: FieldDecodeResult?,
     onRunDecode: () -> Unit,
+    onRequestGuess: () -> Unit,
     bright: Color,
     dim: Color,
     warn: Color
@@ -321,7 +336,7 @@ private fun FieldDecoderPane(
         )
         Spacer(Modifier.height(8.dp))
         BasicTextField(
-            value = input,
+            value = state.decoderInput,
             onValueChange = onInputChange,
             textStyle = TextStyle(color = bright, fontFamily = Fonts.ChakraPetch, fontSize = 13.sp),
             cursorBrush = SolidColor(bright),
@@ -340,13 +355,13 @@ private fun FieldDecoderPane(
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier
-                .clickable(enabled = !isDecoding) { onRunDecode() }
+                .clickable(enabled = !state.isDecoding) { onRunDecode() }
                 .border(width = 1.dp, color = bright, shape = CutCornerShape(4.dp))
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         )
         Spacer(Modifier.height(12.dp))
 
-        if (isDecoding) {
+        if (state.isDecoding) {
             Box(Modifier.fillMaxWidth().height(72.dp), contentAlignment = Alignment.Center) {
                 PleaseStandbyCard(
                     subline = "RESOLVING PAYLOAD…",
@@ -355,11 +370,82 @@ private fun FieldDecoderPane(
                     font = Fonts.ChakraPetch
                 )
             }
-        } else if (result != null) {
-            val resultColor = if (result.success) bright else warn
-            Text("FORMAT: ${result.format.name}", color = dim, fontFamily = Fonts.ChakraPetch, fontSize = 10.sp)
-            Spacer(Modifier.height(4.dp))
-            Text(result.output, color = resultColor, fontFamily = Fonts.ChakraPetch, fontSize = 13.sp)
+        } else {
+            DecodeResult(state, bright, dim, warn)
+            if (state.canGuess) GuessPane(state, onRequestGuess, bright, dim, warn)
         }
     }
 }
+
+@Composable
+private fun DecodeResult(state: SignalUiState, bright: Color, dim: Color, warn: Color) {
+    state.helpLines?.let {
+        Text(it, color = bright, fontFamily = Fonts.ChakraPetch, fontSize = 13.sp)
+        Spacer(Modifier.height(12.dp))
+    }
+    state.decodeResult?.let { result ->
+        Text(
+            when {
+                result.success -> "EXACT DECODE — READ AS ${result.format.name}"
+                result.format == FieldSignalFormat.UNKNOWN -> "NOT DECODED"
+                else -> "NOT DECODED — TRIED AS ${result.format.name}"
+            },
+            color = dim, fontFamily = Fonts.ChakraPetch, fontSize = 10.sp
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            result.output,
+            color = if (result.success) bright else warn,
+            fontFamily = Fonts.ChakraPetch,
+            fontSize = 13.sp
+        )
+    }
+}
+
+/** The on-device model's guess, if the Operator asks for one. Never in the bright colour of a decode. */
+@Composable
+private fun GuessPane(state: SignalUiState, onRequestGuess: () -> Unit, bright: Color, dim: Color, warn: Color) {
+    val guess = state.guess
+    Spacer(Modifier.height(12.dp))
+    if (state.isGuessing) {
+        Box(Modifier.fillMaxWidth().height(72.dp), contentAlignment = Alignment.Center) {
+            PleaseStandbyCard(
+                subline = "WAITING FOR A GUESS…",
+                color = bright,
+                dimColor = dim,
+                font = Fonts.ChakraPetch
+            )
+        }
+    } else if (guess is GuessResult.Guess) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .border(width = 1.dp, color = dim.copy(alpha = 0.4f), shape = CutCornerShape(4.dp))
+                .padding(8.dp)
+        ) {
+            Text(
+                "AI GUESS — NOT A DECODE, CAN BE WRONG",
+                color = warn, fontFamily = Fonts.ChakraPetch, fontSize = 10.sp
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(guess.text, color = dim, fontFamily = Fonts.ChakraPetch, fontSize = 13.sp)
+        }
+    } else {
+        Text(
+            "THE ON-DEVICE MODEL CAN GUESS. A GUESS IS NOT A DECODE AND CAN BE WRONG.",
+            color = dim, fontFamily = Fonts.ChakraPetch, fontSize = 9.sp
+        )
+        Text(
+            "[ REQUEST AI GUESS ]",
+            color = dim,
+            fontFamily = Fonts.ChakraPetch,
+            fontSize = 11.sp,
+            modifier = Modifier.clickable { onRequestGuess() }.padding(vertical = 8.dp)
+        )
+        if (guess is GuessResult.Unavailable) {
+            Text("NO GUESS — ${guess.reason}", color = warn, fontFamily = Fonts.ChakraPetch, fontSize = 10.sp)
+        }
+    }
+}
+
+private val SCAN_TIME = DateTimeFormatter.ofPattern("HH:mm:ss")

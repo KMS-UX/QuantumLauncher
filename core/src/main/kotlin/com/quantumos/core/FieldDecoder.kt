@@ -5,7 +5,8 @@ package com.quantumos.core
  * Ported interaction shape ONLY from the cryptographic decoder that used to live in RADIO (see
  * docs/future-signal/radio-decoder.md): custom input -> decode -> stepped terminal -> result. The
  * Gemini backend is NOT ported — this is real, local, deterministic decoding, same discipline as
- * :comms's own cipher terminal (Base64/Morse/ROT13), extended with hex. No AI, no network.
+ * :comms's own cipher terminal (Base64/Morse/ROT13), extended with hex. No AI, no network. A success
+ * here is exact; anything uncertain is a failure that says why.
  * Pure Kotlin, no Android deps, so it unit-tests with zero emulator.
  */
 enum class FieldSignalFormat { BASE64, HEX, MORSE, ROT13, AI, UNKNOWN }
@@ -40,19 +41,18 @@ object FieldDecoder {
         )
     }
 
+    /**
+     * Without a tag, a format counts only if its bytes really are text. "TEST" is valid BASE64, but
+     * it holds three bytes that aren't, so it's no match.
+     */
     private fun autoDetect(payload: String): FieldDecodeResult? {
-        if (payload.matches(Regex("^[.\\-/\\s]+$"))) {
-            safeDecode(FieldSignalFormat.MORSE, payload).let { if (it.success) return it }
+        val compact = payload.replace(Regex("\\s"), "")
+        val candidates = buildList {
+            if (payload.matches(Regex("^[.\\-/\\s]+$"))) add(FieldSignalFormat.MORSE)
+            if (compact.length % 2 == 0 && compact.matches(Regex("^[0-9a-fA-F]+$"))) add(FieldSignalFormat.HEX)
+            if (compact.length % 4 == 0 && compact.matches(Regex("^[A-Za-z0-9+/]+={0,2}$"))) add(FieldSignalFormat.BASE64)
         }
-        val hexCandidate = payload.replace(Regex("\\s"), "")
-        if (hexCandidate.isNotEmpty() && hexCandidate.matches(Regex("^[0-9a-fA-F]+$")) && hexCandidate.length % 2 == 0) {
-            safeDecode(FieldSignalFormat.HEX, payload).let { if (it.success) return it }
-        }
-        val base64Candidate = payload.replace(Regex("\\s"), "")
-        if (base64Candidate.matches(Regex("^[A-Za-z0-9+/]+={0,2}$")) && base64Candidate.length % 4 == 0) {
-            safeDecode(FieldSignalFormat.BASE64, payload).let { if (it.success) return it }
-        }
-        return null
+        return candidates.firstNotNullOfOrNull { format -> safeDecode(format, payload).takeIf { it.success } }
     }
 
     private fun safeDecode(format: FieldSignalFormat, payload: String): FieldDecodeResult =
@@ -61,39 +61,38 @@ object FieldDecoder {
                 FieldDecodeResult(format, "DECODE FAILED: payload does not match its declared format.", false)
             }
 
-    private fun decodeAs(format: FieldSignalFormat, payload: String): FieldDecodeResult = when (format) {
-        FieldSignalFormat.BASE64 -> FieldDecodeResult(format, decodeBase64(payload), true)
-        FieldSignalFormat.HEX -> FieldDecodeResult(format, decodeHex(payload), true)
-        FieldSignalFormat.MORSE -> FieldDecodeResult(format, decodeMorse(payload), true)
-        FieldSignalFormat.ROT13 -> FieldDecodeResult(format, decodeRot13(payload), true)
-        FieldSignalFormat.AI -> FieldDecodeResult(format, "", false)   // never routed here -- see SIGNAL's AiAssistBridge call
-        FieldSignalFormat.UNKNOWN -> FieldDecodeResult(format, "", false)
-    }
-
     /*
-     * The codecs themselves now live in [FieldCipher] and are called, not copied.
-     *
-     * There were THREE implementations of Base64/ROT13/Morse in this repo: here, in
-     * `CommsViewModel`, and (once encode was needed) about to be a fourth. Same single-source
-     * failure as the phosphor hue and the atom mark. This keeps its own tag parsing and detection
-     * order -- SIGNAL's decode behaviour is unchanged -- and delegates the actual conversion.
+     * The codecs live in [FieldCipher] and are called, not copied, so SIGNAL and COMMS can't give
+     * two answers for one payload.
      */
-    private fun decodeRot13(payload: String): String = FieldCipher.rot13(payload)
-
-    private fun decodeHex(payload: String): String {
-        val clean = payload.replace(Regex("\\s"), "")
-        require(clean.length % 2 == 0) { "odd-length hex payload" }
-        return clean.chunked(2).map { it.toInt(16).toChar() }.joinToString("")
+    private fun decodeAs(format: FieldSignalFormat, payload: String): FieldDecodeResult = when (format) {
+        FieldSignalFormat.BASE64 -> readBytes(format, FieldCipher.base64Bytes(payload))
+        FieldSignalFormat.HEX -> readBytes(format, FieldCipher.hexBytes(payload))
+        FieldSignalFormat.MORSE -> {
+            val text = FieldCipher.decodeMorse(payload)
+            when {
+                text.isBlank() -> FieldDecodeResult(format, "NO MORSE SIGNS IN THIS PAYLOAD.", false)
+                FieldCipher.MORSE_UNKNOWN in text ->
+                    FieldDecodeResult(format, "SOME SIGNS ARE NOT MORSE: $text", false)
+                else -> FieldDecodeResult(format, text, true)
+            }
+        }
+        FieldSignalFormat.ROT13 -> FieldDecodeResult(format, FieldCipher.rot13(payload), payload.isNotEmpty())
+        // A guess never comes from here: see SIGNAL's own AI GUESS.
+        FieldSignalFormat.AI, FieldSignalFormat.UNKNOWN -> FieldDecodeResult(format, "", false)
     }
 
-    private fun decodeMorse(payload: String): String = FieldCipher.decodeMorse(payload)
-
-    // Pure JDK Base64 (java.util, not android.util) -- :core carries no Android dependency.
-    private fun decodeBase64(payload: String): String {
-        val clean = payload.replace(Regex("\\s"), "")
-        return String(java.util.Base64.getDecoder().decode(clean), Charsets.UTF_8)
+    /** The bytes as text, or the bytes themselves when they aren't text. */
+    private fun readBytes(format: FieldSignalFormat, bytes: ByteArray): FieldDecodeResult {
+        val text = runCatching { FieldCipher.strictText(bytes) }.getOrNull()
+        if (text != null && with(FieldCipher) { text.isPrintable() }) return FieldDecodeResult(format, text, true)
+        if (bytes.isEmpty()) return FieldDecodeResult(format, "NO PAYLOAD.", false)
+        val shown = bytes.take(MAX_BYTES_SHOWN).joinToString(" ") { "%02X".format(it) }
+        val more = if (bytes.size > MAX_BYTES_SHOWN) " \u2026" else ""
+        return FieldDecodeResult(format, "VALID ${format.name}, BUT ITS ${bytes.size} BYTES ARE NOT TEXT: $shown$more", false)
     }
 
+    private const val MAX_BYTES_SHOWN = 32
 }
 
 /*
