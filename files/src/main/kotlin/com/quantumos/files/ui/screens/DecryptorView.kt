@@ -65,6 +65,19 @@ fun DecryptorView(
                     .padding(16.dp)
             ) {
                 when {
+                    viewModel.aiHelp != null -> {
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            item {
+                                Text(
+                                    text = viewModel.aiHelp.orEmpty(),
+                                    fontFamily = Fonts.ChakraPetch,
+                                    fontSize = 14.sp,
+                                    color = primaryColor,
+                                    lineHeight = 22.sp
+                                )
+                            }
+                        }
+                    }
                     viewModel.aiLoading -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             PleaseStandbyCard(

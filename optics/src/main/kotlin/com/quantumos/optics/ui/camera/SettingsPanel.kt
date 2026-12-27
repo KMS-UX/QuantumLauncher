@@ -289,7 +289,7 @@ fun SettingsPanel(
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text("POSITION STAMP", color = themeColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 Text(
-                                    if (positionAccess) "Logs the measured position, and burns it with the metadata. No fix, no line"
+                                    if (positionAccess) "Logs the measured position, and burns it with the metadata. Over 20 s old, no line"
                                     else "No access to the unit's position. Frames carry none",
                                     color = themeColor.copy(alpha = 0.6f),
                                     fontSize = 8.sp

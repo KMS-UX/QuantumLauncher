@@ -307,10 +307,14 @@ class Darkroom private constructor(private val app: Context) {
             var moved = 0
             var left = 0
             // CameraX writes under a name of its own first and renames when it's done, so only finished
-            // photos have ours. What it left behind when the app was stopped is no photo.
+            // photos have ours. What it left behind when the app was stopped is kept if there's a picture in it.
             val yesterday = System.currentTimeMillis() - 24 * 3_600_000L
             held.listFiles { f -> !f.name.startsWith(PhotoNames.PREFIX) && f.lastModified() < yesterday }
-                .orEmpty().forEach { it.delete() }
+                .orEmpty().forEach { file ->
+                    if (photos.isPhoto(Uri.fromFile(file))) {
+                        file.renameTo(File(held, PhotoNames.original(file.lastModified(), "found") + ".jpg"))
+                    } else file.delete()
+                }
             for (file in held.listFiles { f -> f.name.startsWith(PhotoNames.PREFIX) && f.name.endsWith(".jpg") }.orEmpty()) {
                 if (!inWork.add(file.name)) continue
                 try {

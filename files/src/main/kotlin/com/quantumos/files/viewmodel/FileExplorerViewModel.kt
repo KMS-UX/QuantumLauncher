@@ -369,6 +369,9 @@ class FileExplorerViewModel @JvmOverloads constructor(
     // Set for AiAssistResult.Unavailable -- rendered as a clearly-styled offline/standby state.
     var aiUnavailableReason by mutableStateOf<String?>(null)
         private set
+    /** Help lines for a document that asked for them. Nothing the model says later may cover these. */
+    var aiHelp by mutableStateOf<String?>(null)
+        private set
     var thinkingLogState by mutableStateOf<String?>(null)
         private set
 
@@ -748,11 +751,15 @@ class FileExplorerViewModel @JvmOverloads constructor(
 
     /** The unit's own BEACON. Nothing is said about it before the lamp has answered. */
     fun toggleBeacon() {
-        val asked = QuantumStateRuntime.askBeacon { status ->
+        if (!QuantumStateRuntime.isLive) {
+            logTerminal("BEACON: NOT AVAILABLE. OPEN HOME FIRST.")
+            return
+        }
+        logTerminal("BEACON: ASKED. PLEASE STANDBY.")
+        QuantumStateRuntime.askBeacon { status ->
             logTerminal("BEACON: ${status.readout}")
             recalculateReadiness()
         }
-        logTerminal(if (asked) "BEACON: ASKED. PLEASE STANDBY." else "BEACON: NOT AVAILABLE. OPEN HOME FIRST.")
     }
 
     // --- Device vitals logic ---
@@ -1039,16 +1046,18 @@ class FileExplorerViewModel @JvmOverloads constructor(
     }
 
     fun triggerDeepDecrypt(fileItem: FileItem, fileContent: String) {
-        // A note can say it as well as a message can, and it never goes to the model either.
-        if (DistressCheck.matches(fileContent) || DistressCheck.matches(fileItem.name)) {
-            val help = helpLines()
-            aiUnavailableReason = null
-            aiResultText = help
-            thinkingLogState = null
-            logTerminal(listOf("'${fileItem.name}' WAS NOT SENT TO THE MODEL.") + help.lines())
-            return
-        }
         viewModelScope.launch {
+            // A note can say it as well as a message can, and it never goes to the model either.
+            val distress = withContext(Dispatchers.Default) {
+                DistressCheck.matches(fileItem.name) || DistressCheck.matches(fileContent)
+            }
+            if (distress) {
+                val help = helpLines()
+                aiHelp = help
+                logTerminal(listOf("'${fileItem.name}' WAS NOT SENT TO THE MODEL.") + help.lines())
+                return@launch
+            }
+            aiHelp = null
             aiLoading = true
             quarkState = QuarkChatState.SCAN
             aiResultText = null

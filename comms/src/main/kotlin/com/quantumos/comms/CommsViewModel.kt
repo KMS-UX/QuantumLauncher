@@ -494,7 +494,8 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun onLostMessage(lost: LostMessage) {
         val from = lost.callsign ?: "AN UNKNOWN UNIT"
-        val line = "INCOMPLETE MESSAGE FROM $from: ${lost.have} OF ${lost.total} PIECES ARRIVED"
+        val line = if (lost.tooLong) "MESSAGE FROM $from REFUSED: TOO LONG. ASK FOR IT IN PARTS"
+        else "INCOMPLETE MESSAGE FROM $from: ${lost.have} OF ${lost.total} PIECES ARRIVED"
         _state.update { it.copy(notice = line) }
         SoundRuntime.play(SoundCue.BUZZ_DENIED)
         addLog("$line.", LogType.WARNING)

@@ -6,10 +6,11 @@ import android.content.Context
 import com.quantumos.core.StartGuard
 
 /**
- * Lets go of a [StartGuard] when Android says that the app ended for a reason of its own: an update, a
- * force stop, a permission taken away. The start that was under way then did nothing wrong.
+ * Lets go of a [StartGuard] when Android says that the app ended for a reason of its own: an update, or a
+ * permission taken away. The start that was under way then did nothing wrong.
  *
  * Only a stated harmless reason counts. A crash, a kill for memory, or no record at all keeps it held.
+ * So does a force stop, because a start that hangs is just what makes somebody do that.
  */
 fun StartGuard.excuseHarmlessExit(context: Context): StartGuard {
     val began = leftAtMs ?: return this
@@ -26,8 +27,6 @@ fun StartGuard.excuseHarmlessExit(context: Context): StartGuard {
 
 /** 15 and 16 are REASON_PACKAGE_STATE_CHANGE and REASON_PACKAGE_UPDATED, named only from Android 14 on. */
 private val HARMLESS = setOf(
-    ApplicationExitInfo.REASON_USER_REQUESTED,
-    ApplicationExitInfo.REASON_USER_STOPPED,
     ApplicationExitInfo.REASON_PERMISSION_CHANGE,
     15, 16,
 )

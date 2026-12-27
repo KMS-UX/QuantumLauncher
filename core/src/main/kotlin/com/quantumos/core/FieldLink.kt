@@ -285,7 +285,14 @@ enum class RejectReason {
 }
 
 /** A message that began to arrive and never finished. [callsign] is null if the first chunk is missing. */
-data class LostMessage(val peerKey: String, val callsign: String?, val have: Int, val total: Int)
+data class LostMessage(
+    val peerKey: String,
+    val callsign: String?,
+    val have: Int,
+    val total: Int,
+    /** It was refused for its length, not lost on the way. */
+    val tooLong: Boolean = false,
+)
 
 /**
  * Reassembles chunked transmissions, per peer.
@@ -301,6 +308,8 @@ class FieldLinkReassembler(private val ttlMs: Long = DEFAULT_TTL_MS) {
         val parts: MutableMap<Int, String> = mutableMapOf(),
         var lastSeenMs: Long = 0L,
         var refused: Boolean = false,
+        /** Kept from the first piece when the pieces themselves are let go. */
+        var callsign: String? = null,
     )
 
     /**
@@ -390,11 +399,12 @@ class FieldLinkReassembler(private val ttlMs: Long = DEFAULT_TTL_MS) {
         slot.parts[index] = body      // a repeat of a chunk we already hold is simply idempotent
         if (slot.parts.values.sumOf { it.length } > FieldLink.MAX_TEXT_CHARS + ADDRESS_CHARS) {
             // The pieces are let go, but the number stays refused until the sender falls silent.
-            slot.parts.clear()
+            slot.callsign = callsignIn(slot)
             slot.refused = true
         }
         slot.lastSeenMs = nowMs
         if (slot.refused) {
+            if (slot.callsign == null) slot.callsign = callsignIn(slot)
             slot.parts.clear()
             return LinkEvent.Rejected(RejectReason.TOO_LONG)
         }
@@ -431,9 +441,11 @@ class FieldLinkReassembler(private val ttlMs: Long = DEFAULT_TTL_MS) {
 
     private fun giveUpOn(key: Pair<String, Int>, slot: Pending) {
         if (lost.size >= MAX_LOST) return
-        val callsign = slot.parts[1]?.takeIf { '|' in it }?.let { FieldCallsign.normalise(it.substringBefore('|')) }
-        lost += LostMessage(key.first, callsign, slot.parts.size, slot.total)
+        lost += LostMessage(key.first, slot.callsign ?: callsignIn(slot), slot.parts.size, slot.total, slot.refused)
     }
+
+    private fun callsignIn(slot: Pending): String? =
+        slot.parts[1]?.takeIf { '|' in it }?.let { FieldCallsign.normalise(it.substringBefore('|')) }
 
     fun reset() {
         pending.clear()

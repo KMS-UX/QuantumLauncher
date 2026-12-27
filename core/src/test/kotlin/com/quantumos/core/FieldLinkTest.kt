@@ -441,6 +441,9 @@ class FieldLinkTest {
         val events = long.map { rx.accept("peer", it, 0) }
         assertTrue(events.none { it is LinkEvent.Received })
         assertEquals(RejectReason.TOO_LONG, (events.last() as LinkEvent.Rejected).reason)
+        val lost = FieldLinkReassembler().also { r -> long.forEach { r.accept("peer", it, 0) } }.expire(10_000_000).single()
+        assertEquals("RECON-2", lost.callsign)
+        assertTrue(lost.tooLong)
         val fits = FieldLink.chunkTransmission(FieldTransmission("RECON-2", "B".repeat(FieldLink.MAX_TEXT_CHARS), FieldLink.BROADCAST), 8, 180)
         assertTrue(fits.map { rx.accept("peer", it, 1) }.last() is LinkEvent.Received)
     }

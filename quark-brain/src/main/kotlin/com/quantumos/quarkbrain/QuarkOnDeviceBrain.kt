@@ -13,6 +13,7 @@ import com.google.ai.edge.litertlm.SamplerConfig
 import com.quantumos.core.StartGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -284,6 +285,7 @@ Stay in character at all times. Keep the Operator vital.
 
     /** The last few exchanges, for when her conversation has to be opened again. */
     private val recent = ArrayDeque<String>()
+    private var closing: Job? = null
     private val loadLock = Mutex()   // a second caller waits for the first instead of loading 2.6 GB twice
 
     private var _engine: Engine? = null
@@ -313,12 +315,22 @@ Stay in character at all times. Keep the Operator vital.
     }
 
     fun unload() {
-        runCatching { _conversation?.close() }
+        val conversation = _conversation
+        val engine = _engine
         _conversation = null
         _engine = null
         _personaInjected = false
         synchronized(recent) { recent.clear() }
         _state.value = BrainReadyState.Idle
+        if (conversation == null && engine == null) return
+        // A reply may still be running on them, so they close after it, and the next load waits for that:
+        // two engines must never be in memory at once.
+        closing = scope.launch(Dispatchers.Default) {
+            turn.withLock {
+                runCatching { conversation?.close() }
+                runCatching { engine?.close() }
+            }
+        }
     }
 
     /*
@@ -443,7 +455,12 @@ Stay in character at all times. Keep the Operator vital.
 
     // ---------- loading ----------
 
-    suspend fun loadModel(): Boolean = withContext(Dispatchers.IO) { loadLock.withLock { load() } }
+    suspend fun loadModel(): Boolean = withContext(Dispatchers.IO) {
+        loadLock.withLock {
+            closing?.join()
+            load()
+        }
+    }
 
     /** The Operator's word to try again after a load that ended the app. */
     suspend fun retryLoad(): Boolean {
@@ -546,17 +563,25 @@ Stay in character at all times. Keep the Operator vital.
     }
 
     private fun inConversation(userInput: String): String {
-        val conv = _conversation ?: reopened() ?: return "[ERR: model not loaded]"
+        val engine = _engine
+        val conv = _conversation ?: reopened()
+        if (conv == null) {
+            unload()   // an engine that opens no conversation is no use; the next request loads it anew
+            _state.value = BrainReadyState.Present
+            return "[ERR: model not loaded]"
+        }
         return try {
             val dateTimeContext = "[Current date/time: ${currentDateTimeString()}]"
             val message = if (!_personaInjected) {
-                _personaInjected = true
                 val before = if (recent.isEmpty()) "" else recent.toList().joinToString("\n", "Earlier in this conversation:\n", "\n\n")
                 "$systemPrompt\n\n$dateTimeContext\n\n---\n\n${before}Operator: $userInput"
             } else {
                 "$dateTimeContext\n$userInput"
             }
-            conv.sendMessage(message).toString().trim().also { remember(userInput, it) }
+            conv.sendMessage(message).toString().trim().also {
+                _personaInjected = true   // only now: a turn that failed has told her nothing
+                if (_engine === engine) remember(userInput, it)
+            }
         } catch (e: Exception) {
             "[ERR: ${e.message?.take(100)}]"
         }
@@ -570,16 +595,14 @@ Stay in character at all times. Keep the Operator vital.
     // Reset conversation history while keeping the engine loaded — creates a fresh Conversation
     // with the same system prompt so QUARK starts clean without reloading the model weights.
     fun clearHistory() {
-        val eng = _engine ?: return
-        _conversation?.close()
-        _personaInjected = false
         synchronized(recent) { recent.clear() }
-        _conversation = try {
-            eng.createConversation(ConversationConfig(
-                systemInstruction = Contents.of(systemPrompt),
-                samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.7)
-            ))
-        } catch (_: Exception) { null }
+        scope.launch(Dispatchers.Default) {
+            turn.withLock {
+                runCatching { _conversation?.close() }
+                _conversation = null
+                reopened()
+            }
+        }
     }
 
     // ---------- helpers ----------

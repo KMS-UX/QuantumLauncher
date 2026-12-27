@@ -126,8 +126,15 @@ To renew the town table: `https://www.jma.go.jp/bosai/common/const/class20relm.j
 - A message says SENDING, then SENT TO N UNITS or NOT SENT with a reason. SEND AGAIN reaches only the
   units that lack it. Units with the older version still understand it.
 - Messages are kept on the phone, outside Android's cloud backup. CLEAR LOG asks first.
+- A message is at most 8,000 characters. While the net is open the screen stays on, because the net
+  closes when it goes dark.
 - SIGNAL decodes with the exact decoder, offline. The model's guess comes only on a press, labelled as a
   guess.
+
+**FILES and QUARK**
+- DECRYPT AI and the terminal's `quark` check for words of distress first, show the help lines and send
+  nothing to the model. `beacon` and `stealth` in the terminal are the unit's own now, not a pretence.
+- A file or a received payload gets a conversation of its own, so it can't colour what QUARK says later.
 
 **Updates:** GitHub's debug and release apps now carry the same key, so each installs over the other, as
 long as the three key secrets are set. Without them the run shows a warning. An app from before this
