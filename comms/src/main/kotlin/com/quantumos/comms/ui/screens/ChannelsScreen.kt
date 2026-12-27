@@ -16,14 +16,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,8 +46,14 @@ import com.quantumos.appshell.QuantumDialog
 import com.quantumos.appshell.TwoPane
 import com.quantumos.appshell.rememberFoldState
 import com.quantumos.appshell.rememberPaneSplit
+import com.quantumos.comms.Channel
+import com.quantumos.comms.Channels
 import com.quantumos.comms.CommsUiState
 import com.quantumos.comms.CommsViewModel
+import com.quantumos.comms.Delivery
+import com.quantumos.comms.LogClock
+import com.quantumos.comms.LogEntry
+import com.quantumos.core.FieldLink
 
 /*
  * CHANNELS — the field net, the net-wide log, and one channel per unit that has actually spoken.
@@ -74,17 +84,18 @@ fun ChannelsScreen(
     val fold by rememberFoldState()
     val split = rememberPaneSplit(fold)
 
-    // The channel being read. Saveable because folding is a configuration change and this build is
-    // the reason folding mid-conversation is now something the Operator does.
-    var open by rememberSaveable { mutableStateOf(CommsViewModel.FIELD_NET) }
+    // Which channel is open is the ViewModel's to know, and only its. This screen comes and goes with
+    // the tabs, and a copy kept here once showed FIELD-NET while lines went to one unit.
+    val active = state.selectedChannel
+    val channels = remember(state.entries, active, state.terminalOpen) {
+        Channels.list(state.entries, active, state.terminalOpen)
+    }
+
+    var confirmClear by rememberSaveable { mutableStateOf(false) }
     var confirmClose by rememberSaveable { mutableStateOf<String?>(null) }
     // The text currently being held up as a QR burst, or null. Saveable so folding the unit
     // mid-scan does not take the code off the recipient's camera.
     var burst by rememberSaveable { mutableStateOf<String?>(null) }
-
-    // A channel can vanish underneath the selection — deleted here, or gone after a process death
-    // rebuilt the list from nothing. Fall back rather than render an empty unnamed channel.
-    val active = if (state.channels.any { it.name == open }) open else CommsViewModel.FIELD_NET
 
     /*
      * A Box, and it is load-bearing rather than tidy.
@@ -105,8 +116,8 @@ fun ChannelsScreen(
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                     FieldNetStrip(viewModel = viewModel, bright = bright, dim = dim)
                     ChannelList(
-                        state = state, active = active, bright = bright, dim = dim,
-                        onSelect = { open = it; viewModel.selectChannel(it) },
+                        state = state, channels = channels, active = active, bright = bright, dim = dim,
+                        onSelect = viewModel::selectChannel,
                     )
                 }
             },
@@ -115,6 +126,7 @@ fun ChannelsScreen(
                     viewModel = viewModel, state = state, channelName = active,
                     bright = bright, dim = dim,
                     onRequestClose = { confirmClose = it },
+                    onRequestClear = { confirmClear = true },
                     onBurst = { burst = it },
                 )
             },
@@ -126,36 +138,52 @@ fun ChannelsScreen(
             // to four channels a row is enough, and it avoids adding a navigation layer that the
             // wide layout does not need and the Operator would then have to learn twice.
             ChannelSelectorRow(
-                state = state, active = active, bright = bright, dim = dim,
-                onSelect = { open = it; viewModel.selectChannel(it) },
+                channels = channels, active = active, bright = bright, dim = dim,
+                onSelect = viewModel::selectChannel,
             )
             TransmissionLog(
                 viewModel = viewModel, state = state, channelName = active,
                 bright = bright, dim = dim,
                 onRequestClose = { confirmClose = it },
+                onRequestClear = { confirmClear = true },
                 onBurst = { burst = it },
             )
         }
     }
 
     confirmClose?.let { target ->
-        val callsign = viewModel.callsignOf(target) ?: target
+        val callsign = Channels.callsignOf(target) ?: target
         QuantumDialog(
             title = "CLOSE CHANNEL",
-            // Says what is actually lost. "Are you sure?" tells the Operator nothing they did not
-            // already know; the transmission count is the fact the decision turns on.
-            message = "CLOSE THE CHANNEL WITH $callsign AND DISCARD ITS " +
-                "${state.transmissions[target].orEmpty().size} TRANSMISSION(S)? " +
-                "THE NET-WIDE LOG KEEPS ITS COPY.",
+            // Says what happens to the messages, because that is the fact the decision turns on.
+            message = "CLOSE THE CHANNEL WITH $callsign? " +
+                "ITS ${Channels.messages(target, state.entries, state.terminalLines).size} MESSAGE(S) " +
+                "STAY IN THE NET-WIDE LOG.",
             color = bright, dimColor = dim, font = Fonts.ChakraPetch,
         ) {
             Action("CLOSE", bright, dim, Fonts.ChakraPetch) {
-                viewModel.deleteChannel(target)
-                if (open == target) open = CommsViewModel.FIELD_NET
+                viewModel.closeChannel(target)
                 confirmClose = null
             }
             Action("KEEP", bright, dim, Fonts.ChakraPetch, emphasis = ButtonEmphasis.SECONDARY) {
                 confirmClose = null
+            }
+        }
+    }
+
+    if (confirmClear) {
+        QuantumDialog(
+            title = "CLEAR LOG",
+            message = "ERASE ALL ${state.entries.size} SAVED MESSAGE(S) ON THIS UNIT, " +
+                "UNIT CHANNELS INCLUDED? THEY CAN'T BE BROUGHT BACK.",
+            color = bright, dimColor = dim, font = Fonts.ChakraPetch,
+        ) {
+            Action("ERASE", bright, dim, Fonts.ChakraPetch) {
+                viewModel.clearLog()
+                confirmClear = false
+            }
+            Action("KEEP", bright, dim, Fonts.ChakraPetch, emphasis = ButtonEmphasis.SECONDARY) {
+                confirmClear = false
             }
         }
     }
@@ -176,6 +204,7 @@ fun ChannelsScreen(
 @Composable
 private fun ChannelList(
     state: CommsUiState,
+    channels: List<Channel>,
     active: String,
     bright: Color,
     dim: Color,
@@ -187,7 +216,7 @@ private fun ChannelList(
             color = dim, fontFamily = Fonts.ChakraPetch, fontSize = 10.sp,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
-        state.channels.forEach { channel ->
+        channels.forEach { channel ->
             val isActive = channel.name == active
             Column(
                 Modifier
@@ -207,7 +236,7 @@ private fun ChannelList(
                         fontSize = 13.sp,
                     )
                     Spacer(Modifier.weight(1f))
-                    val count = state.transmissions[channel.name].orEmpty().size
+                    val count = Channels.messages(channel.name, state.entries, state.terminalLines).size
                     if (count > 0) {
                         Text(
                             "$count",
@@ -230,7 +259,7 @@ private fun ChannelList(
 /** The compact channel selector: the same vocabulary the COMMS tab strip already uses. */
 @Composable
 private fun ChannelSelectorRow(
-    state: CommsUiState,
+    channels: List<Channel>,
     active: String,
     bright: Color,
     dim: Color,
@@ -245,7 +274,7 @@ private fun ChannelSelectorRow(
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        state.channels.forEach { channel ->
+        channels.forEach { channel ->
             val isActive = channel.name == active
             Text(
                 text = if (isActive) "[${channel.callsign}]" else " ${channel.callsign} ",
@@ -277,11 +306,14 @@ private fun TransmissionLog(
     bright: Color,
     dim: Color,
     onRequestClose: (String) -> Unit,
+    onRequestClear: () -> Unit,
     onBurst: (String) -> Unit,
 ) {
-    val log = state.transmissions[channelName].orEmpty()
-    val callsign = viewModel.callsignOf(channelName)
-    val isTerminal = channelName == CommsViewModel.TERMINAL
+    val log = remember(channelName, state.entries, state.terminalLines) {
+        Channels.messages(channelName, state.entries, state.terminalLines)
+    }
+    val callsign = Channels.callsignOf(channelName)
+    val isTerminal = channelName == Channels.TERMINAL
     // The browser link is its own kind of channel: it is not a field-net peer, so it carries neither
     // the unit prefix nor the addressed-not-private warning, which would both be wrong for it.
     val isPeer = callsign != null
@@ -308,6 +340,14 @@ private fun TransmissionLog(
                         .clickable { SoundRuntime.play(SoundCue.UI_CLUNK); onRequestClose(channelName) }
                         .padding(4.dp),
                 )
+            } else if (!isTerminal && state.logLoaded && state.entries.isNotEmpty()) {
+                Text(
+                    "[ CLEAR LOG ]",
+                    color = dim, fontFamily = Fonts.ChakraPetch, fontSize = 10.sp,
+                    modifier = Modifier
+                        .clickable { SoundRuntime.play(SoundCue.UI_CLUNK); onRequestClear() }
+                        .padding(4.dp),
+                )
             }
         }
 
@@ -329,10 +369,30 @@ private fun TransmissionLog(
             WebTerminalPanel(viewModel = viewModel, bright = bright, dim = dim)
         }
 
-        if (isPeer && !isTerminal) {
+        // Sender names on every channel, because a name is whatever the sender wrote.
+        if (!isTerminal) {
             Text(
-                "ADDRESSED, NOT PRIVATE — OTHERS ON THE NET CAN STILL READ IT. USE CIPHER.",
+                if (isPeer) {
+                    "ADDRESSED, NOT PRIVATE — OTHERS ON THE NET CAN STILL READ IT. USE CIPHER. SENDER NAME NOT VERIFIED."
+                } else {
+                    "OPEN AIR — ANYONE NEARBY CAN READ THIS. SENDER NAMES ARE NOT VERIFIED."
+                },
+                color = if (isPeer) Phosphor.Warn else dim,
+                fontFamily = Fonts.ChakraPetch, fontSize = 9.sp,
+                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp),
+            )
+        }
+        state.logFault?.takeIf { !isTerminal }?.let {
+            Text(
+                it,
                 color = Phosphor.Warn, fontFamily = Fonts.ChakraPetch, fontSize = 9.sp,
+                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp),
+            )
+        }
+        if (state.logFull && !isTerminal) {
+            Text(
+                "LOG FULL — THE OLDEST MESSAGES ARE DROPPED AS NEW ONES COME",
+                color = dim, fontFamily = Fonts.ChakraPetch, fontSize = 9.sp,
                 modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp),
             )
         }
@@ -341,6 +401,7 @@ private fun TransmissionLog(
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
                     when {
+                        !isTerminal && !state.logLoaded -> "READING SAVED LOG — PLEASE STANDBY"
                         isTerminal -> "NO BROWSER HAS TRANSMITTED YET"
                         isPeer -> "NO TRAFFIC ON THIS CHANNEL"
                         else -> "NO TRAFFIC ON THE FIELD NET"
@@ -349,8 +410,11 @@ private fun TransmissionLog(
                 )
             }
         } else {
-            LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
-                items(log) { tx ->
+            LazyColumn(
+                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+                state = rememberLogPosition(channelName, log),
+            ) {
+                items(log, key = { it.id }) { tx ->
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -365,7 +429,10 @@ private fun TransmissionLog(
                         )
                         Column(Modifier.padding(start = 8.dp)) {
                             Text(
-                                text = "[${tx.timestamp}] ${if (tx.isOutgoing) "> " else ""}${tx.sender}",
+                                text = "[${LogClock.stamp(tx.timeMs)}] ${if (tx.outgoing) "> " else ""}${tx.from}" +
+                                    // Without this an addressed line in the net-wide log looks as if
+                                    // everyone had been told.
+                                    if (tx.to != FieldLink.BROADCAST) " → ${tx.to}" else "",
                                 color = dim,
                                 fontFamily = Fonts.ChakraPetch,
                                 fontSize = 10.sp
@@ -373,18 +440,37 @@ private fun TransmissionLog(
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = tx.text,
-                                color = if (tx.isOutgoing) bright.copy(alpha = 0.85f) else bright,
+                                color = if (tx.outgoing) bright.copy(alpha = 0.85f) else bright,
                                 fontFamily = Fonts.ChakraPetch,
                                 fontSize = 13.sp
                             )
+                            tx.delivery?.let { DeliveryLine(tx, it, dim) { viewModel.sendAgain(tx.id) } }
                         }
                     }
                 }
             }
         }
 
+        state.notice?.takeIf { !isTerminal }?.let {
+            Text(
+                it,
+                color = Phosphor.Warn, fontFamily = Fonts.ChakraPetch, fontSize = 10.sp,
+                modifier = Modifier.padding(horizontal = 16.dp).padding(top = 6.dp),
+            )
+        }
+        // Beside the box, so where a line goes is never something to remember.
+        Text(
+            when {
+                isTerminal -> "TO: BROWSER"
+                callsign != null -> "TO: $callsign"
+                else -> "TO: ALL UNITS"
+            },
+            color = dim, fontFamily = Fonts.ChakraPetch, fontSize = 9.sp,
+            modifier = Modifier.padding(horizontal = 16.dp).padding(top = 6.dp),
+        )
+
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 4.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("> ", color = bright, fontFamily = Fonts.ChakraPetch, fontSize = 13.sp)
@@ -420,9 +506,54 @@ private fun TransmissionLog(
                 fontFamily = Fonts.ChakraPetch,
                 fontSize = 11.sp,
                 modifier = Modifier
-                    .clickable { SoundRuntime.play(SoundCue.KEY_TICK); viewModel.sendMessage() }
+                    .clickable { SoundRuntime.play(SoundCue.KEY_TICK); viewModel.sendMessage(channelName) }
                     .padding(start = 8.dp)
             )
         }
     }
+}
+
+/** What became of a sent message, and SEND AGAIN when someone doesn't have it. */
+@Composable
+private fun DeliveryLine(tx: LogEntry, delivery: Delivery, dim: Color, onSendAgain: () -> Unit) {
+    val trouble = delivery.canSendAgain
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            delivery.line(tx.to),
+            color = if (trouble) Phosphor.Warn else dim,
+            fontFamily = Fonts.ChakraPetch,
+            fontSize = 9.sp,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (trouble) {
+            Text(
+                "[SEND AGAIN]",
+                color = dim,
+                fontFamily = Fonts.ChakraPetch,
+                fontSize = 10.sp,
+                modifier = Modifier
+                    .clickable { SoundRuntime.play(SoundCue.KEY_TICK); onSendAgain() }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Opens a channel at its newest message and follows new ones, but leaves an Operator who has scrolled
+ * back to read where they are.
+ */
+@Composable
+private fun rememberLogPosition(channelName: String, log: List<LogEntry>): LazyListState {
+    val position = rememberLazyListState()
+    var shown by remember { mutableStateOf<String?>(null) }
+    val newest = log.lastOrNull()
+    LaunchedEffect(channelName, newest?.id) {
+        if (newest == null) return@LaunchedEffect
+        val seen = position.layoutInfo
+        val atEnd = (seen.visibleItemsInfo.lastOrNull()?.index ?: 0) >= seen.totalItemsCount - 2
+        if (shown != channelName || atEnd || newest.outgoing) position.scrollToItem(log.lastIndex)
+        shown = channelName
+    }
+    return position
 }

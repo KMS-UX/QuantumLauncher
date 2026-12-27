@@ -3,13 +3,13 @@ package com.quantumos.comms
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import com.quantumos.appshell.engageFieldUnitDisplay
 import com.quantumos.appshell.hideSystemBars
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.quantumos.appshell.Phosphor
 import com.quantumos.appshell.PhosphorHueRuntime
 import com.quantumos.comms.ui.components.AppShell
@@ -24,6 +24,22 @@ import com.quantumos.comms.ui.screens.CommsScreen
  * header is the same return path, made explicit and tappable.
  */
 class CommsActivity : ComponentActivity() {
+
+    private val viewModel: CommsViewModel by viewModels()
+
+    /** The channel and the unsent line go together: a line for one unit must not come back on FIELD-NET. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_CHANNEL, viewModel.state.value.selectedChannel)
+        outState.putString(KEY_INPUT, viewModel.state.value.currentInput)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Turning or folding the unit rebuilds the screen, and the net stays up through that.
+        if (!isChangingConfigurations) viewModel.onHidden()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         // A transient reveal, a fold/unfold or coming back from another app all leave
@@ -34,6 +50,7 @@ class CommsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         engageFieldUnitDisplay()
+        savedInstanceState?.let { viewModel.restore(it.getString(KEY_CHANNEL), it.getString(KEY_INPUT)) }
         setContent {
             // Reads PhosphorHueRuntime (Core Apps Polish Pass, Item 2) -- the one process-wide live
             // source of truth every docked module + CONFIG + the launcher shares.
@@ -41,8 +58,6 @@ class CommsActivity : ComponentActivity() {
             PhosphorHueRuntime.init(context)
             val hue by PhosphorHueRuntime.activeHue.collectAsState()
             val bright = Phosphor.bright(hue)
-
-            val viewModel: CommsViewModel = viewModel()
 
             AppShell(
                 title = "Comms",
@@ -57,5 +72,10 @@ class CommsActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    private companion object {
+        const val KEY_CHANNEL = "comms_channel"
+        const val KEY_INPUT = "comms_input"
     }
 }

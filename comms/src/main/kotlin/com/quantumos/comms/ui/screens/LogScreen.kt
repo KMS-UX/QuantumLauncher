@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.sp
 import com.quantumos.appshell.Fonts
 import com.quantumos.appshell.Phosphor
 import com.quantumos.comms.CommsUiState
+import com.quantumos.comms.LogClock
 import com.quantumos.comms.LogType
 import com.quantumos.comms.satellite.TrackerState
 
@@ -63,7 +64,7 @@ fun LogScreen(
                     LogType.INFO -> dim
                 }
                 Text(
-                    text = "[${entry.timestamp}] ${entry.message}",
+                    text = "[${LogClock.stamp(entry.timeMs)}] ${entry.message}",
                     color = color,
                     fontFamily = Fonts.ChakraPetch,
                     fontSize = 11.sp,

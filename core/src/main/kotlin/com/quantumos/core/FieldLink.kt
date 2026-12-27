@@ -236,6 +236,14 @@ sealed interface LinkEvent {
     data class Partial(val have: Int, val total: Int) : LinkEvent
 
     /**
+     * A message already delivered, arriving again over another link to the same unit.
+     *
+     * Two units that find each other end up joined twice, and each message travels both ways. It's
+     * not shown again, but it still says who is at the far end of that second link.
+     */
+    data class Echo(val tx: FieldTransmission) : LinkEvent
+
+    /**
      * The chunk could not be used, and why.
      *
      * A reason rather than a silent drop, and a bounded set of them rather than free text: the
@@ -255,9 +263,6 @@ enum class RejectReason {
     /** Right shape, unusable numbers (index past total, zero total, non-numeric). */
     MALFORMED_HEADER,
 
-    /** A chunk of a message whose other chunks timed out, so it can never complete. */
-    STALE,
-
     /**
      * A chunk of a message already delivered.
      *
@@ -272,6 +277,9 @@ enum class RejectReason {
     /** Reassembled, but the body had no callsign separator. */
     MALFORMED_BODY,
 }
+
+/** A message that began to arrive and never finished. [callsign] is null if the first chunk is missing. */
+data class LostMessage(val peerKey: String, val callsign: String?, val have: Int, val total: Int)
 
 /**
  * Reassembles chunked transmissions, per peer.
@@ -288,16 +296,33 @@ class FieldLinkReassembler(private val ttlMs: Long = DEFAULT_TTL_MS) {
         var lastSeenMs: Long = 0L,
     )
 
+    /**
+     * A message already delivered, with its chunks.
+     *
+     * The chunks are kept because a sender that restarts begins its numbers again. The same number
+     * from the same peer is a retry only if the words are the same too.
+     */
+    private class Done(val atMs: Long, val total: Int, val parts: Map<Int, String>) {
+        /** Chunks that matched since then: retries, or the start of a new message that begins alike. */
+        val repeated = mutableSetOf<Int>()
+    }
+
     private val pending = mutableMapOf<Pair<String, Int>, Pending>()
 
     /** Recently completed (peer, msgId) pairs, so a retried final chunk is not read as a new message. */
-    private val completed = mutableMapOf<Pair<String, Int>, Long>()
+    private val completed = mutableMapOf<Pair<String, Int>, Done>()
+
+    /** Recently delivered messages by number and content, whichever link they came over. */
+    private val delivered = mutableMapOf<Pair<Int, String>, Long>()
+
+    /** Messages given up on since the last [expire]. */
+    private val lost = mutableListOf<LostMessage>()
 
     /** Chunks still waiting on the rest of their message. Exposed so a UI can report the wait. */
     val inFlight: Int get() = pending.size
 
     fun accept(peerKey: String, chunk: String, nowMs: Long): LinkEvent {
-        expire(nowMs)
+        sweep(nowMs)
 
         val bar = chunk.indexOf('|')
         if (bar < 0) return LinkEvent.Rejected(RejectReason.NOT_A_FRAME)
@@ -327,20 +352,31 @@ class FieldLinkReassembler(private val ttlMs: Long = DEFAULT_TTL_MS) {
         if (total < 1 || index < 1 || index > total) return LinkEvent.Rejected(RejectReason.MALFORMED_HEADER)
 
         val key = peerKey to msgId
-        if (completed.containsKey(key)) return LinkEvent.Rejected(RejectReason.DUPLICATE)
+        completed[key]?.let { done ->
+            if (done.total == total && done.parts[index] == body) {
+                done.repeated += index
+                return LinkEvent.Rejected(RejectReason.DUPLICATE)
+            }
+            // Same number, other words: a new message from a sender that began counting again. Any
+            // chunk that matched the old message belongs to this one after all.
+            completed.remove(key)
+            if (done.total == total && done.repeated.isNotEmpty()) {
+                val slot = Pending(total, lastSeenMs = nowMs)
+                done.repeated.forEach { slot.parts[it] = done.parts.getValue(it) }
+                pending[key] = slot
+            }
+        }
 
         // A single-chunk message never touches the buffer at all -- but it is still recorded as
         // completed, because a retry of it is exactly as likely as a retry of anything else.
-        if (total == 1) {
-            completed[key] = nowMs
-            return complete(body, protocol)
-        }
+        if (total == 1) return finish(key, mapOf(1 to body), protocol, nowMs)
 
         val slot = pending.getOrPut(key) { Pending(total) }
         if (slot.total != total) {
             // The sender wrapped its id back onto an id still in flight. Start over on the new
             // message rather than merging two transmissions into one -- silently splicing them
             // would produce a plausible-looking line that nobody sent.
+            giveUpOn(key, slot)
             pending[key] = Pending(total).also { it.parts[index] = body; it.lastSeenMs = nowMs }
             return LinkEvent.Partial(1, total)
         }
@@ -350,27 +386,53 @@ class FieldLinkReassembler(private val ttlMs: Long = DEFAULT_TTL_MS) {
         if (slot.parts.size < total) return LinkEvent.Partial(slot.parts.size, total)
 
         pending.remove(key)
-        completed[key] = nowMs
-        return complete((1..total).joinToString("") { slot.parts[it].orEmpty() }, protocol)
+        return finish(key, slot.parts, protocol, nowMs)
     }
 
-    /** Drop anything that can no longer complete. Called on every accept; also safe to call alone. */
-    fun expire(nowMs: Long) {
-        if (pending.isNotEmpty()) {
-            val dead = pending.filterValues { nowMs - it.lastSeenMs > ttlMs }.keys.toList()
-            dead.forEach { pending.remove(it) }
+    /**
+     * Drop anything that can no longer complete, and say what was dropped since the last call.
+     *
+     * [accept] drops them too, but only while traffic arrives. Call this on a timer while
+     * [inFlight] isn't zero, so a message cut off by distance is reported and not just forgotten.
+     */
+    fun expire(nowMs: Long): List<LostMessage> {
+        sweep(nowMs)
+        val report = lost.toList()
+        lost.clear()
+        return report
+    }
+
+    private fun sweep(nowMs: Long) {
+        pending.filterValues { nowMs - it.lastSeenMs > ttlMs }.forEach { (key, slot) ->
+            pending.remove(key)
+            giveUpOn(key, slot)
         }
-        if (completed.isNotEmpty()) {
-            // Held for the same window a partial is. Beyond it the sender has long since moved on,
-            // and the id is free to be reused by a genuinely new message.
-            val done = completed.filterValues { nowMs - it > ttlMs }.keys.toList()
-            done.forEach { completed.remove(it) }
-        }
+        // Held for the same window a partial is. Beyond it the sender has long since moved on,
+        // and the id is free to be reused by a genuinely new message.
+        completed.filterValues { nowMs - it.atMs > ttlMs }.keys.forEach { completed.remove(it) }
+        delivered.filterValues { nowMs - it > ttlMs }.keys.forEach { delivered.remove(it) }
+    }
+
+    private fun giveUpOn(key: Pair<String, Int>, slot: Pending) {
+        if (lost.size >= MAX_LOST) return
+        val callsign = slot.parts[1]?.takeIf { '|' in it }?.let { FieldCallsign.normalise(it.substringBefore('|')) }
+        lost += LostMessage(key.first, callsign, slot.parts.size, slot.total)
     }
 
     fun reset() {
         pending.clear()
         completed.clear()
+        delivered.clear()
+        lost.clear()
+    }
+
+    private fun finish(key: Pair<String, Int>, parts: Map<Int, String>, protocol: String, nowMs: Long): LinkEvent {
+        completed[key] = Done(nowMs, parts.size, parts)
+        val body = (1..parts.size).joinToString("") { parts[it].orEmpty() }
+        val event = complete(body, protocol)
+        if (event !is LinkEvent.Received) return event
+        val seen = delivered.put(key.second to body, nowMs) != null
+        return if (seen) LinkEvent.Echo(event.tx) else event
     }
 
     private fun complete(body: String, protocol: String): LinkEvent {
@@ -405,5 +467,8 @@ class FieldLinkReassembler(private val ttlMs: Long = DEFAULT_TTL_MS) {
          * message still completes.
          */
         const val DEFAULT_TTL_MS = 30_000L
+
+        /** Only a peer flooding us gets near this, and its fragments aren't worth more memory. */
+        private const val MAX_LOST = 32
     }
 }

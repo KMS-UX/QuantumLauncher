@@ -21,12 +21,10 @@ import com.quantumos.appshell.ButtonEmphasis
 import com.quantumos.appshell.Fonts
 import com.quantumos.appshell.Phosphor
 import com.quantumos.appshell.QuantumButton
+import com.quantumos.comms.LogClock
 import com.quantumos.comms.satellite.TrackerState
 import com.quantumos.core.SatellitePass
 import com.quantumos.core.TleSet
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /*
  * The satellite panel — real overhead passes, replacing QSAT-ALPHA / BETA / GAMMA.
@@ -160,8 +158,8 @@ private fun Note(text: String, tint: Color, font: androidx.compose.ui.text.font.
     Text(text, color = tint, fontFamily = font, fontSize = 10.sp)
 }
 
-private val CLOCK = SimpleDateFormat("HH:mm:ss", Locale.US)
-private fun clock(ms: Long): String = CLOCK.format(Date(ms))
+/** With the date when it isn't today: a pass listed in the evening is often tomorrow's. */
+private fun clock(ms: Long): String = LogClock.stamp(ms)
 
 private fun fmtAge(days: Double): String = when {
     days < 1.0 -> "${(days * 24).toInt()}H"

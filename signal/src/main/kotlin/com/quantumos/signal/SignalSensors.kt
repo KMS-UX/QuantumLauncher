@@ -46,6 +46,12 @@ class SignalSensors(private val context: Context, private val viewModel: SignalV
         startBluetooth()
     }
 
+    /** Registering again is what makes the phone report each source's present value. */
+    fun reread() {
+        stop()
+        start()
+    }
+
     fun stop() {
         telephonyCallback?.let { cb ->
             (context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager)
@@ -130,10 +136,12 @@ class SignalSensors(private val context: Context, private val viewModel: SignalV
             return
         }
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
-        if (runCatching { !lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(true)) {
-            viewModel.onGpsReading(0, 0)   // reads honestly as NO FIX rather than staying blank
-        }
+        // NO FIX until the GPS says otherwise. An older count, or a request for access that has just
+        // been given, must not stand in for a reading.
+        viewModel.onGpsReading(0, 0)
         val callback = object : GnssStatus.Callback() {
+            override fun onStopped() = viewModel.onGpsReading(0, 0)
+
             override fun onSatelliteStatusChanged(status: GnssStatus) {
                 val visible = status.satelliteCount
                 var used = 0

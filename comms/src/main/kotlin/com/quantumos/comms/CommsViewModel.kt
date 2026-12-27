@@ -1,41 +1,40 @@
 package com.quantumos.comms
 
-import android.util.Base64
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import com.quantumos.core.FieldCipher
-import com.quantumos.core.CipherFormat
+import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
-import com.quantumos.comms.satellite.SatelliteTracker
-import com.quantumos.comms.satellite.TrackerState
-import com.quantumos.core.GroundStation
+import androidx.lifecycle.viewModelScope
+import com.quantumos.appshell.SettingsStore
+import com.quantumos.appshell.SoundRuntime
+import com.quantumos.comms.link.DeliveryReport
 import com.quantumos.comms.link.FieldNetRadio
 import com.quantumos.comms.link.FieldNetState
 import com.quantumos.comms.link.FieldWebTerminal
+import com.quantumos.comms.link.SendPlan
 import com.quantumos.comms.link.WebTerminalState
-import com.quantumos.core.WebTerminal
-import com.quantumos.comms.link.FieldNetStatus
+import com.quantumos.comms.satellite.SatelliteTracker
+import com.quantumos.comms.satellite.TrackerState
+import com.quantumos.core.CipherFormat
 import com.quantumos.core.FieldCallsign
+import com.quantumos.core.FieldCipher
 import com.quantumos.core.FieldLink
-import com.quantumos.appshell.SettingsStore
-import com.quantumos.appshell.SoundRuntime
-import com.quantumos.core.SoundCue
 import com.quantumos.core.FieldTransmission
-import kotlinx.coroutines.flow.StateFlow as KStateFlow
+import com.quantumos.core.GroundStation
+import com.quantumos.core.LostMessage
+import com.quantumos.core.SoundCue
+import com.quantumos.core.WebTerminal
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /*
  * COMMS domain model + state -- ported from the standalone QuantumComms repo's CommsViewModel
@@ -65,52 +64,30 @@ import kotlinx.coroutines.flow.StateFlow as KStateFlow
 
 enum class LogType { INFO, WARNING, SECURE, ERROR }
 
-data class Channel(
-    val name: String,
-    val callsign: String,
-    val functionLine: String,
-    /**
-     * False for the net-wide log, true for a channel opened by a peer transmitting.
-     *
-     * Decides two things and they are both about honesty. A peer channel can be DELETED, because the
-     * Operator made it by talking to someone and may be done with them; the net-wide log cannot,
-     * because deleting it would leave COMMS with no way to send at all. And a peer channel can go
-     * STALE — the unit that opened it walks out of range — which is a state the roster knows about
-     * and the channel list should show rather than pretending the contact is still there.
-     */
-    val isPeer: Boolean = false,
-    // Bumped each time a new transmission lands on this channel; drives the one-shot live-pulse
-    // dot in the channel list (Core Apps Fix-Pass identity fix). Never a ticking/looping value.
-    val pulseTrigger: Int = 0
-)
-
-data class Transmission(
-    val sender: String,
-    val text: String,
-    val timestamp: String,
-    val isOutgoing: Boolean,
-    val channelName: String
-)
-
 data class SystemLogEntry(
     val message: String,
-    val timestamp: String,
+    val timeMs: Long,
     val type: LogType = LogType.INFO
 )
 
 data class CommsUiState(
     /**
-     * The channel a transmission is sent on.
-     *
-     * There is exactly one now, so this is effectively a constant -- and it is kept rather than
-     * inlined because it is what `sendMessage` reads, and because a peer-per-channel field net is
-     * the obvious next shape for this module. Note that nothing was ever SETTING it: the UI never
-     * called `selectChannel`, so every transmission the Operator sent landed on COMMAND whatever
-     * channel was open. Invisible while every channel was seeded fiction and every send succeeded.
+     * The open channel, and the only record of which one that is. The screen draws it and a sent
+     * line goes to it. There used to be a second copy in the screen, and a line typed on FIELD-NET
+     * could go to the one unit whose channel had been open before.
      */
-    val selectedChannel: String = CommsViewModel.FIELD_NET,
-    val channels: List<Channel> = emptyList(),
-    val transmissions: Map<String, List<Transmission>> = emptyMap(),
+    val selectedChannel: String = Channels.FIELD_NET,
+    /** Every saved message, oldest first. Channels are views of this list. */
+    val entries: List<LogEntry> = emptyList(),
+    val logLoaded: Boolean = false,
+    val logFull: Boolean = false,
+    /** What is wrong with the saved log, or null. */
+    val logFault: String? = null,
+    /** The browser link's lines. Never saved: the page shows them to whoever opens it next. */
+    val terminalLines: List<LogEntry> = emptyList(),
+    val terminalOpen: Boolean = false,
+    /** Why the last SEND went nowhere, or that a message arrived only in part. */
+    val notice: String? = null,
     val currentInput: String = "",
     val systemLogs: List<SystemLogEntry> = emptyList(),
     // Cipher workspace. `selectedPreloadedCipherIndex` is gone with the fake intercepts it indexed.
@@ -120,6 +97,8 @@ data class CommsUiState(
     val cipherPassphrase: String = "",
     val cipherEncodeMode: Boolean = false,
     val cipherOk: Boolean = true,
+    /** The format that made the output. The chips can move on to another one; this can't. */
+    val cipherOutputFormat: CipherFormat? = null,
     // A bounded, one-shot PLEASE STANDBY beat while the cipher runs -- real work behind a
     // stylish card (house style), not a fake spinner and not a ticking loop.
     val isDecrypting: Boolean = false
@@ -130,120 +109,175 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(CommsUiState())
     val state: StateFlow<CommsUiState> = _state.asStateFlow()
 
-    init {
-        val initChannels = listOf(
-            // The only channel, and the only traffic in the OS that is not seeded. It starts empty
-            // and says so, rather than opening with plausible chatter nobody sent.
-            Channel(FIELD_NET, "FIELD-NET", "UNIT TO UNIT LINK")
-        )
+    private val log = MessageLogRuntime.of(app)
 
+    init {
         _state.update {
             it.copy(
-                // pulseTrigger 0, not 1: the dot pulses for traffic that ARRIVED, and an empty
-                // channel has had none. The seeded channels used to open mid-pulse because they
-                // shipped with unread fiction in them.
-                channels = initChannels,
-                transmissions = mapOf(FIELD_NET to emptyList()),
                 systemLogs = listOf(
-                    SystemLogEntry("COMMS terminal initialized.", now(), LogType.INFO),
-                    SystemLogEntry("Field net stowed. Open the net to transmit.", now(), LogType.INFO)
+                    SystemLogEntry("COMMS terminal initialized.", System.currentTimeMillis()),
+                    SystemLogEntry("Field net stowed. Open the net to transmit.", System.currentTimeMillis()),
                 )
             )
+        }
+        viewModelScope.launch {
+            log.state.collect { saved ->
+                _state.update {
+                    it.copy(
+                        entries = saved.entries,
+                        logLoaded = saved.loaded,
+                        logFull = saved.full,
+                        logFault = when {
+                            saved.saveFailed -> "MESSAGES ARE NOT BEING SAVED \u2014 STORAGE REFUSED THE LOG"
+                            saved.damaged -> "PART OF THE SAVED LOG WAS DAMAGED. THE REST IS SHOWN, THE ORIGINAL IS KEPT"
+                            else -> null
+                        },
+                    )
+                }
+            }
         }
     }
 
     // ---------- channel selection ----------
 
     fun selectChannel(channelName: String) {
-        _state.update { it.copy(selectedChannel = channelName) }
+        untouched = false
+        _state.update { it.copy(selectedChannel = channelName, notice = null) }
         addLog("Channel switched to $channelName", LogType.INFO)
+    }
+
+    /** False once the Operator has chosen or typed something, which nothing restored may replace. */
+    private var untouched = true
+
+    /** After Android ended the app in the background: the channel and the unsent line, together. */
+    fun restore(channelName: String?, input: String?) {
+        if (!untouched || channelName == null) return
+        untouched = false
+        _state.update {
+            it.copy(
+                // The browser link doesn't outlive the app, so there is no terminal to return to.
+                selectedChannel = if (channelName == Channels.TERMINAL) Channels.FIELD_NET else channelName,
+                currentInput = input.orEmpty(),
+            )
+        }
     }
 
     // ---------- transmissions ----------
 
-    fun updateInput(input: String) = _state.update { it.copy(currentInput = input) }
+    fun updateInput(input: String) {
+        untouched = false
+        _state.update { it.copy(currentInput = input) }
+    }
 
-    fun sendMessage() {
+    /**
+     * Send what is typed to [channelName], the channel on screen when SEND was pressed.
+     *
+     * Anything on the field net goes over the radio, and there "sent" is a claim about the physical
+     * world that can be false. So the message is shown as SENDING, and becomes SENT only when the
+     * link has confirmed every piece to at least one unit. With nobody to send to, the text stays in
+     * the box and the screen says why.
+     *
+     * A PEER CHANNEL DOES NOT MEAN A PRIVATE TRANSMISSION, and the UI says so. BLE notifies every
+     * subscriber; the address in the frame routes, it does not conceal.
+     */
+    fun sendMessage(channelName: String) {
         val input = _state.value.currentInput.trim()
         if (input.isEmpty()) return
-        val channelName = _state.value.selectedChannel
 
-        /*
-         * FIELD NET is the one channel where "sent" is a claim about the physical world, so it is
-         * the one channel where the send can FAIL. Every other channel appends unconditionally
-         * because there is nothing out there to fail against.
-         *
-         * The failure is reported and the message is NOT appended. Appending it would render exactly
-         * like a delivered transmission -- the confidently-wrong readout that RADIO's reception
-         * meter was rebuilt to avoid, applied to something the Operator might act on.
-         */
-        /*
-         * Anything on the field net -- the net-wide log or a peer channel -- goes over the radio,
-         * and is the one place in COMMS where "sent" is a claim about the physical world and can
-         * therefore be false. A failed transmit is NOT appended: it would render identically to a
-         * delivered one.
-         *
-         * A PEER CHANNEL DOES NOT MEAN A PRIVATE TRANSMISSION, and the UI says so rather than
-         * letting the Operator infer otherwise. BLE GATT here notifies every subscriber and writes
-         * to every linked unit; there is no addressing in the frame and adding one would be a
-         * protocol change, not a UI change. So a reply typed in RECON-2's channel reaches everyone
-         * on the net. Pretending otherwise would be the most consequential lie this module could
-         * tell -- see the channel header in ChannelsScreen, which states it plainly.
-         */
-        /*
-         * The terminal channel does NOT go over the radio. It is a conversation with a browser, and
-         * the page picks it up on its next poll -- so "sent" here is a claim about a list this unit
-         * owns, and cannot fail the way a transmission can.
-         */
-        if (channelName == TERMINAL) {
-            appendTransmission(
-                TERMINAL,
-                Transmission(callsign, input, now(), isOutgoing = true, channelName = TERMINAL)
-            )
-            _state.update { it.copy(currentInput = "") }
+        if (channelName == Channels.TERMINAL) {
+            // Not a radio message. The page picks it up on its next poll, from a list this unit owns.
+            addTerminalLine(callsign, input, outgoing = true)
+            _state.update { it.copy(currentInput = "", notice = null) }
             return
         }
 
-        val peerCallsign = callsignOf(channelName)
-        if (channelName == FIELD_NET || peerCallsign != null) {
-            val radio = fieldNet
-            // A peer channel now ADDRESSES its transmission; the net-wide log broadcasts. That is
-            // what turns a per-callsign channel from a view of a broadcast into a real conversation.
-            val to = peerCallsign ?: FieldLink.BROADCAST
-            if (radio == null || !radio.transmit(input, to)) {
-                // The palette has a sound for "that did not happen" and this is the one place in
-                // COMMS where it is literally true. A failed transmit is otherwise the quietest
-                // possible failure: the text stays in the box and nothing else moves.
-                SoundRuntime.play(SoundCue.BUZZ_DENIED)
-                addLog("Field net transmit failed: no unit is linked.", LogType.WARNING)
-                return
-            }
-            SoundRuntime.play(SoundCue.CONFIRM_GRANTED)
-            val mine = _fieldNetState.value.callsign
-            val outgoing = Transmission(mine, input, now(), true, channelName)
-            appendTransmission(channelName, outgoing)
-            // Everything the Operator sends is also in the net-wide log, for the same reason
-            // everything received is: the log is the record of the net, not of one conversation.
-            if (channelName != FIELD_NET) {
-                appendTransmission(
-                    FIELD_NET,
-                    Transmission(mine, input, now(), true, FIELD_NET)
+        val to = Channels.recipientOf(channelName)
+        when (val plan = radio().plan(input, to)) {
+            is SendPlan.Refused -> refuse(plan.reason)
+            is SendPlan.Ready -> {
+                val entry = log.add(
+                    from = _fieldNetState.value.callsign,
+                    to = to,
+                    text = input,
+                    outgoing = true,
+                    thread = Channels.callsignOf(channelName),
+                    delivery = Delivery(SendStatus.SENDING),
                 )
+                _state.update { it.copy(currentInput = "", notice = null) }
+                transmit(entry, plan, Attempt(plan.wireId))
             }
-            _state.update { it.copy(currentInput = "") }
-            addLog("Field net transmission sent to ${_fieldNetState.value.linkedCount} unit(s).", LogType.SECURE)
-            return
         }
+    }
 
-        appendTransmission(channelName, Transmission("OPERATOR", input, now(), true, channelName))
-        _state.update { it.copy(currentInput = "") }
-        addLog("Transmission uplinked on $channelName: \"$input\"", LogType.INFO)
+    /** What is known about a message from its earlier tries. Gone once COMMS is closed. */
+    private class Attempt(
+        val wireId: Int,
+        val reached: Set<String> = emptySet(),
+        val units: Int = 0,
+        val listeners: Int = 0,
+    )
+
+    private val attempts = mutableMapOf<Long, Attempt>()
+
+    /** Send a message again, to the units that don't have it yet. */
+    fun sendAgain(id: Long) {
+        val entry = log.state.value.entries.firstOrNull { it.id == id } ?: return
+        if (entry.delivery?.canSendAgain != true) return
+        val before = attempts[id]
+        val plan = radio().plan(entry.text, entry.to, before?.wireId, before?.reached.orEmpty())
+        when (plan) {
+            is SendPlan.Refused -> refuse(plan.reason)
+            is SendPlan.Ready -> {
+                val attempt = before ?: Attempt(plan.wireId)
+                log.setDelivery(id, Delivery(SendStatus.SENDING, attempt.units, attempt.listeners))
+                _state.update { it.copy(notice = null) }
+                transmit(entry, plan, attempt)
+            }
+        }
+    }
+
+    private fun transmit(entry: LogEntry, plan: SendPlan.Ready, before: Attempt) {
+        radio().send(plan) { report -> onSettled(entry, before, report) }
+    }
+
+    private fun onSettled(entry: LogEntry, before: Attempt, report: DeliveryReport) {
+        val now = Attempt(
+            wireId = before.wireId,
+            reached = before.reached + report.reached,
+            units = before.units + report.units,
+            listeners = before.listeners + report.listeners,
+        )
+        attempts[entry.id] = now
+        val sent = now.units + now.listeners > 0
+        val delivery = Delivery(
+            status = if (sent) SendStatus.SENT else SendStatus.FAILED,
+            units = now.units,
+            listeners = now.listeners,
+            missed = if (sent) report.missed else 0,
+            reason = when {
+                sent -> ""
+                entry.to == FieldLink.BROADCAST -> "NO UNIT CONFIRMED IT"
+                else -> "${entry.to} DID NOT CONFIRM IT"
+            },
+        )
+        log.setDelivery(entry.id, delivery)
+        val complete = sent && report.missed == 0
+        SoundRuntime.play(if (complete) SoundCue.CONFIRM_GRANTED else SoundCue.BUZZ_DENIED)
+        addLog("Field net: ${delivery.line(entry.to)}.", if (complete) LogType.SECURE else LogType.WARNING)
+    }
+
+    private fun refuse(reason: String) {
+        // The palette has a sound for "that did not happen", and this is literally that. The text
+        // stays in the box.
+        SoundRuntime.play(SoundCue.BUZZ_DENIED)
+        _state.update { it.copy(notice = "NOT SENT \u2014 $reason") }
+        addLog("Field net transmit failed: $reason.", LogType.WARNING)
     }
 
     // ---------- FIELD NET (BLE GATT, unit to unit) ----------
 
     private val _fieldNetState = MutableStateFlow(FieldNetState())
-    val fieldNetState: KStateFlow<FieldNetState> = _fieldNetState.asStateFlow()
+    val fieldNetState: StateFlow<FieldNetState> = _fieldNetState.asStateFlow()
 
     /**
      * Built on first use rather than in `init`.
@@ -272,15 +306,23 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
     fun setCallsign(raw: String) {
         val cs = FieldCallsign.normalise(raw)
         SettingsStore.saveCallsign(getApplication<Application>(), cs)
-        _fieldNetState.update { it.copy(callsign = cs) }
+        answersTo += cs
+        radio().setCallsign(cs)
         addLog("Field net callsign set to $cs.", LogType.INFO)
     }
+
+    /**
+     * Every name this unit has had since the net opened. Units that linked before a change still
+     * answer to the old one, and their replies are for us.
+     */
+    private val answersTo = mutableSetOf<String>()
 
     private fun radio(): FieldNetRadio {
         fieldNet?.let { return it }
         val r = FieldNetRadio(
             context = getApplication<Application>().applicationContext,
-            onReceive = { tx -> onFieldTransmission(tx) },
+            onReceive = { tx, isSelfTest -> onFieldTransmission(tx, isSelfTest) },
+            onLost = { lost -> onLostMessage(lost) },
             onLog = { line -> addLog(line, LogType.SECURE) },
         )
         // One collection of the radio's own state into the ViewModel's, so the UI has a single
@@ -290,10 +332,22 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
         return r
     }
 
-    fun openFieldNet() = radio().open(callsign)
+    fun openFieldNet() {
+        answersTo.clear()
+        answersTo += callsign
+        radio().open(callsign)
+    }
 
     fun closeFieldNet() {
         fieldNet?.close()
+    }
+
+    /**
+     * COMMS is off the screen: another app, HOME, or a locked unit. The net closes, because a field
+     * tool must not go on announcing the Operator when nobody can see that it does.
+     */
+    fun onHidden() {
+        fieldNet?.close(why = "CLOSED WHEN COMMS LEFT THE SCREEN")
     }
 
     /** Recheck clearance and radio power without opening the net. */
@@ -332,7 +386,7 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
      * the point at which they have decided to.
      */
     private val _webState = MutableStateFlow(WebTerminalState())
-    val webTerminalState: KStateFlow<WebTerminalState> = _webState.asStateFlow()
+    val webTerminalState: StateFlow<WebTerminalState> = _webState.asStateFlow()
 
     private var webTerminal: FieldWebTerminal? = null
 
@@ -343,8 +397,8 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
             // Read at request time, so the page always shows the live transcript rather than a copy
             // taken when the server started.
             transcript = {
-                _state.value.transmissions[TERMINAL].orEmpty().map {
-                    WebTerminal.Line(from = it.sender, text = it.text, outgoing = it.isOutgoing)
+                _state.value.terminalLines.map {
+                    WebTerminal.Line(from = it.from, text = it.text, outgoing = it.outgoing)
                 }
             },
             onSend = { text -> onTerminalMessage(text) },
@@ -356,7 +410,7 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun startWebTerminal() {
-        ensureTerminalChannel()
+        _state.update { it.copy(terminalOpen = true) }
         terminal().setCallsign(callsign)
         terminal().start()
     }
@@ -365,19 +419,14 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
         webTerminal?.stop()
     }
 
-    private fun ensureTerminalChannel() {
-        if (_state.value.channels.any { it.name == TERMINAL }) return
-        _state.update {
-            it.copy(
-                channels = it.channels + Channel(
-                    name = TERMINAL,
-                    callsign = "TERMINAL",
-                    functionLine = "BROWSER LINK",
-                    isPeer = true,
-                ),
-                transmissions = it.transmissions + (TERMINAL to emptyList()),
-            )
-        }
+    private fun addTerminalLine(from: String, text: String, outgoing: Boolean) = _state.update {
+        val line = LogEntry(
+            // Only has to differ within this list, which only ever grows.
+            id = it.terminalLines.size.toLong(),
+            timeMs = System.currentTimeMillis(),
+            from = from, to = FieldLink.BROADCAST, text = text, outgoing = outgoing,
+        )
+        it.copy(terminalLines = it.terminalLines + line, terminalOpen = true)
     }
 
     /**
@@ -389,18 +438,14 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun onTerminalMessage(text: String) {
         viewModelScope.launch {
-            ensureTerminalChannel()
-            appendTransmission(
-                TERMINAL,
-                Transmission("TERMINAL", text, now(), isOutgoing = false, channelName = TERMINAL)
-            )
+            addTerminalLine("TERMINAL", text, outgoing = false)
             SoundRuntime.play(SoundCue.CHIRP_SCAN)
             addLog("Field terminal: a transmission arrived from the browser.", LogType.SECURE)
         }
     }
 
     /*
-     * A transmission lands in TWO places, and that is deliberate rather than duplication.
+     * A transmission shows in TWO places, and that is deliberate rather than duplication.
      *
      * FIELD-NET is the net-wide log: everything anyone said, in order, the way a radio operator's
      * log actually works. The per-callsign channel is the conversation with one unit. An Operator
@@ -411,7 +456,7 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
      * has been seen but has not spoken is a contact, not a conversation, and manufacturing an empty
      * channel for every device that drifts past would fill the list with rooms nobody is in.
      */
-    private fun onFieldTransmission(tx: FieldTransmission) {
+    private fun onFieldTransmission(tx: FieldTransmission, isSelfTest: Boolean) {
         /*
          * WHAT ADDRESSING CHANGED HERE, and what it deliberately did not.
          *
@@ -425,22 +470,21 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
          * Broadcast traffic still lands in BOTH the net-wide log and the sender's channel, because
          * "everyone" includes us and a broadcast is still something that unit said.
          */
-        val mine = _fieldNetState.value.callsign
-        if (!tx.isBroadcast && tx.recipient != mine) {
+        if (!tx.isBroadcast && tx.recipient != _fieldNetState.value.callsign && tx.recipient !in answersTo) {
             addLog("Field net: traffic for ${tx.recipient} passed over.", LogType.INFO)
             return
         }
 
-        appendTransmission(
-            FIELD_NET,
-            Transmission(tx.callsign, tx.text, now(), isOutgoing = false, channelName = FIELD_NET)
+        val isNew = log.state.value.entries.none { it.thread == tx.callsign }
+        log.add(
+            from = tx.callsign,
+            to = tx.recipient,
+            text = tx.text,
+            outgoing = false,
+            // A self-test is this unit talking to itself, and opens no conversation.
+            thread = if (isSelfTest) null else tx.callsign,
         )
-        val channel = peerChannelName(tx.callsign)
-        ensurePeerChannel(tx.callsign)
-        appendTransmission(
-            channel,
-            Transmission(tx.callsign, tx.text, now(), isOutgoing = false, channelName = channel)
-        )
+        if (isNew && !isSelfTest) addLog("Channel opened for ${tx.callsign}.", LogType.SECURE)
         // Incoming traffic gets the scan chirp, not the select clunk: this is the unit REPORTING
         // rather than the Operator acting, and those are different categories of event in the
         // palette. It is also the only sound in COMMS the Operator did not cause.
@@ -448,53 +492,34 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
         addLog("Field net transmission received from ${tx.callsign}.", LogType.SECURE)
     }
 
-    /** Channel name for a callsign. Prefixed so it can never collide with [FIELD_NET]. */
-    private fun peerChannelName(callsign: String) = "$PEER_PREFIX$callsign"
-
-    /** The callsign a peer channel belongs to, or null if this is not a peer channel. */
-    fun callsignOf(channelName: String): String? =
-        channelName.removePrefix(PEER_PREFIX).takeIf { channelName.startsWith(PEER_PREFIX) }
-
-    private fun ensurePeerChannel(callsign: String) {
-        val name = peerChannelName(callsign)
-        if (_state.value.channels.any { it.name == name }) return
-        _state.update {
-            it.copy(
-                channels = it.channels + Channel(
-                    name = name,
-                    callsign = callsign,
-                    functionLine = "DIRECT LINK",
-                    isPeer = true,
-                ),
-                transmissions = it.transmissions + (name to emptyList()),
-            )
-        }
-        addLog("Channel opened for $callsign.", LogType.SECURE)
+    private fun onLostMessage(lost: LostMessage) {
+        val from = lost.callsign ?: "AN UNKNOWN UNIT"
+        val line = "INCOMPLETE MESSAGE FROM $from: ${lost.have} OF ${lost.total} PIECES ARRIVED"
+        _state.update { it.copy(notice = line) }
+        SoundRuntime.play(SoundCue.BUZZ_DENIED)
+        addLog("$line.", LogType.WARNING)
     }
 
     /**
-     * Close a peer channel.
-     *
-     * Refuses to touch [FIELD_NET]: it is the only channel that can always send, and an Operator who
-     * deleted it would be left with a COMMS module that cannot transmit and no way to get it back
-     * short of clearing app data. Guarded here rather than only in the UI, because a guard that
-     * lives only in the thing being guarded is not a guard.
-     *
-     * The transmissions go with it. Keeping them would mean a deleted channel silently reappearing
-     * with its history the next time that unit said anything, which is not what "delete" means.
+     * Close a unit's channel. Its messages stay in the net-wide log, and only a new message from
+     * that unit opens the channel again. The net-wide log itself can't be closed.
      */
-    fun deleteChannel(channelName: String): Boolean {
-        if (channelName == FIELD_NET) return false
-        if (_state.value.channels.none { it.name == channelName }) return false
+    fun closeChannel(channelName: String) {
+        val unit = Channels.callsignOf(channelName) ?: return
+        log.closeThread(unit)
         _state.update {
-            it.copy(
-                channels = it.channels.filterNot { c -> c.name == channelName },
-                transmissions = it.transmissions - channelName,
-                selectedChannel = if (it.selectedChannel == channelName) FIELD_NET else it.selectedChannel,
-            )
+            if (it.selectedChannel == channelName) it.copy(selectedChannel = Channels.FIELD_NET) else it
         }
         addLog("Channel $channelName closed.", LogType.INFO)
-        return true
+    }
+
+    /** Erases every saved message, the unit channels included. The screen asks first. */
+    fun clearLog() {
+        if (!_state.value.logLoaded) return
+        log.clear()
+        attempts.clear()
+        _state.update { it.copy(selectedChannel = Channels.FIELD_NET, notice = null) }
+        addLog("Message log erased.", LogType.INFO)
     }
 
     override fun onCleared() {
@@ -502,22 +527,8 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
         // The net is live only while COMMS is. A background field net would advertise the Operator
         // continuously, which is the opposite of what this tool should do -- and a web terminal left
         // listening on a caf\u00e9 network is the same mistake with a wider audience.
-        fieldNet?.close()
+        fieldNet?.dispose()
         webTerminal?.stop()
-    }
-
-    private fun appendTransmission(channelName: String, tx: Transmission) {
-        val updatedList = (_state.value.transmissions[channelName] ?: emptyList()) + tx
-        val updatedMap = _state.value.transmissions.toMutableMap()
-        updatedMap[channelName] = updatedList
-        _state.update {
-            it.copy(
-                transmissions = updatedMap,
-                channels = it.channels.map { c ->
-                    if (c.name == channelName) c.copy(pulseTrigger = c.pulseTrigger + 1) else c
-                }
-            )
-        }
     }
 
     // ---------- cipher decryption terminal -- REAL local decoding, no network/AI call ----------
@@ -567,7 +578,7 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
     private fun lastKnownPosition(): Pair<Double, Double>? {
         val ctx = getApplication<Application>().applicationContext
         val granted = ContextCompat.checkSelfPermission(
-            ctx, android.Manifest.permission.ACCESS_COARSE_LOCATION
+            ctx, Manifest.permission.ACCESS_COARSE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
         if (!granted) return null
         val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
@@ -599,7 +610,7 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Put the result back in the input box, so decode-then-re-encode is one tap rather than a copy. */
     fun promoteCipherOutput() = _state.update {
-        if (it.cipherOutputText.isBlank()) it
+        if (it.cipherOutputText.isBlank() || !it.cipherOk) it
         else it.copy(cipherInputText = it.cipherOutputText, cipherOutputText = "")
     }
 
@@ -627,10 +638,24 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(isDecrypting = true, cipherOutputText = "") }
             delay(500)   // a bounded, one-shot PLEASE STANDBY beat -- never a loop
 
-            val result = if (st.cipherEncodeMode) {
-                FieldCipher.encode(st.cipherFormat ?: CipherFormat.BASE64, raw, st.cipherPassphrase)
-            } else {
-                FieldCipher.decode(raw, st.cipherFormat, st.cipherPassphrase)
+            // Off the screen's thread: making a key from a passphrase is slow on purpose.
+            val result = withContext(Dispatchers.Default) {
+                if (st.cipherEncodeMode) {
+                    FieldCipher.encode(st.cipherFormat ?: CipherFormat.BASE64, raw, st.cipherPassphrase)
+                } else {
+                    FieldCipher.decode(raw, st.cipherFormat, st.cipherPassphrase)
+                }
+            }
+
+            // The Operator may have changed the job meanwhile. Showing the old answer then put plain
+            // BASE64 under an AES-256-GCM label.
+            val current = _state.value
+            if (current.cipherEncodeMode != st.cipherEncodeMode || current.cipherFormat != st.cipherFormat ||
+                current.cipherPassphrase != st.cipherPassphrase || current.cipherInputText != st.cipherInputText
+            ) {
+                _state.update { it.copy(isDecrypting = false) }
+                addLog("Cipher operation dropped: its input changed.", LogType.WARNING)
+                return@launch
             }
 
             /*
@@ -650,10 +675,9 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
                     isDecrypting = false,
                     cipherOutputText = result.output,
                     cipherOk = result.success,
-                    // On auto-detect, report back WHICH format matched -- the Operator asked a
-                    // question and the answer is part of the result, not a detail to swallow.
-                    cipherFormat = if (!st.cipherEncodeMode && st.cipherFormat == null) result.format
-                                   else it.cipherFormat,
+                    // On auto-detect, report back WHICH format matched, beside the output. AUTO
+                    // itself stays selected, so the next payload can be of another kind.
+                    cipherOutputFormat = result.format,
                 )
             }
             addLog(
@@ -670,29 +694,7 @@ class CommsViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- system log ----------
 
     private fun addLog(message: String, type: LogType) {
-        val entry = SystemLogEntry(message, now(), type)
+        val entry = SystemLogEntry(message, System.currentTimeMillis(), type)
         _state.update { it.copy(systemLogs = (listOf(entry) + it.systemLogs).take(60)) }
-    }
-
-    private fun now(): String = TIME_FORMAT.format(Date())
-
-    companion object {
-        private val TIME_FORMAT = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-
-        /** The net-wide log. Always present, never deletable. */
-        const val FIELD_NET = "FIELD-NET"
-
-        /** The browser link's channel. Not a field-net peer, so it does not carry the unit prefix. */
-        const val TERMINAL = "TERMINAL"
-
-        /**
-         * Prefix for per-callsign channels.
-         *
-         * Callsigns are constrained to `A-Z 0-9 -` by `FieldCallsign`, so a prefix ending in `/`
-         * cannot collide with one however the peer names itself -- including a peer that calls
-         * itself FIELD-NET, which is otherwise an obvious way to hijack the log.
-         */
-        const val PEER_PREFIX = "UNIT/"
-
     }
 }

@@ -70,6 +70,39 @@ class FieldDecoderTest {
     }
 
     @Test
+    fun ordinaryWordsAreNotDecoded() {
+        // Each is valid BASE64 by its letters, and none of them holds text.
+        listOf("TEST", "HELP", "NorthRidgeClear1", "Operator").forEach {
+            assertFalse(it, FieldDecoder.decode(it).success)
+        }
+        // Dashes that spell nothing.
+        assertFalse(FieldDecoder.decode("------------").success)
+        assertFalse(FieldDecoder.decode("/").success)
+    }
+
+    @Test
+    fun hexAndBase64HoldChineseAndJapanese() {
+        val text = "北嶺確認、OK。"
+        val hex = text.toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it) }
+        assertEquals(text, FieldDecoder.decode(hex).output)
+        assertEquals(text, FieldDecoder.decode("CIPHER:" + FieldCipher.encode(CipherFormat.BASE64, text).output).output)
+    }
+
+    @Test
+    fun bytesThatAreNotTextAreShownAsBytes() {
+        val result = FieldDecoder.decode("HEX: ff d8 ff e0")
+        assertFalse(result.success)
+        assertTrue(result.output, result.output.contains("FF D8 FF E0"))
+    }
+
+    @Test
+    fun morseWithUnknownSignsIsNotExact() {
+        val result = FieldDecoder.decode("Morse: .... ........ ..")
+        assertFalse(result.success)
+        assertTrue(result.output, result.output.contains("H[?]I"))
+    }
+
+    @Test
     fun mismatchedTagFailsWithoutCrashing() {
         // Declared HEX but the payload is not valid hex — must report failure, never throw.
         val result = FieldDecoder.decode("Hex: not-hex-at-all")

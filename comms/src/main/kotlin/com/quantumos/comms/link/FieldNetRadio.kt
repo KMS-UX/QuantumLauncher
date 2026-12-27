@@ -21,7 +21,10 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
@@ -33,12 +36,14 @@ import com.quantumos.core.FieldLink
 import com.quantumos.core.FieldLinkReassembler
 import com.quantumos.core.FieldTransmission
 import com.quantumos.core.LinkEvent
+import com.quantumos.core.LostMessage
 import com.quantumos.core.RejectReason
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.UUID
+import kotlin.random.Random
 
 /*
  * FIELD NET — the BLE GATT radio. The protocol is in `:core/FieldLink.kt`; this is the part that
@@ -113,8 +118,23 @@ data class FieldNetState(
      * The house rule from Phase 32: an absent source is a state to REPORT, not a blank to leave.
      */
     val detail: String? = null,
+    /** Units that only subscribe to this one, such as a laptop. They don't advertise, so no scan finds them. */
+    val listening: Int = 0,
 ) {
     val linkedCount: Int get() = peers.count { it.linked }
+}
+
+/** Where a message is about to go, decided before anything is shown or sent. */
+sealed interface SendPlan {
+    data class Refused(val reason: String) : SendPlan
+
+    class Ready internal constructor(
+        /** The number on the air. Sent again under the same one, a unit that has it already won't show it twice. */
+        val wireId: Int,
+        internal val tx: FieldTransmission,
+        internal val counted: List<Route>,
+        internal val others: List<Route>,
+    ) : SendPlan
 }
 
 /**
@@ -126,8 +146,10 @@ data class FieldNetState(
  */
 class FieldNetRadio(
     private val context: Context,
-    /** Called on the main thread with every complete transmission, and with anything worth logging. */
-    private val onReceive: (FieldTransmission) -> Unit,
+    /** Called on the main thread with every complete transmission. True for this unit's own self-test. */
+    private val onReceive: (FieldTransmission, Boolean) -> Unit,
+    /** Called on the main thread when a message began to arrive and never finished. */
+    private val onLost: (LostMessage) -> Unit,
     private val onLog: (String) -> Unit,
 ) {
 
@@ -141,7 +163,15 @@ class FieldNetRadio(
     private val cccdUuid = UUID.fromString(FieldLink.CCCD_UUID)
 
     private val reassembler = FieldLinkReassembler()
-    private var msgId = 0
+
+    /**
+     * Starts anywhere, not at 1. Other units remember numbers for half a minute, so a unit that
+     * began at 1 each time could have its first new messages taken for repeats.
+     */
+    private var msgId = Random.nextInt(FieldLink.MSG_ID_WRAP)
+
+    /** True from OPEN NET to STOW NET. A late callback from a closed net must not touch the next one. */
+    private var isOpen = false
 
     private val manager: BluetoothManager? =
         ContextCompat.getSystemService(context, BluetoothManager::class.java)
@@ -155,6 +185,9 @@ class FieldNetRadio(
 
     /** Peripherals we connected to as central — other QuantumOS units land here. */
     private val clients = mutableMapOf<String, BluetoothGatt>()
+
+    /** What the unit at each address calls itself, from its callsign or from its own messages. */
+    private val names = mutableMapOf<String, String>()
 
     /** Negotiated MTU per peer address. Absent means "not negotiated yet", i.e. the 23-byte default. */
     private val mtus = mutableMapOf<String, Int>()
@@ -175,65 +208,23 @@ class FieldNetRadio(
      * That is the defining property of this whole subsystem's failure mode, hit again: it does not
      * throw, and from outside it looks exactly like being out of range.
      *
-     * So operations are queued and drained one at a time, each one released by its own completion
-     * callback (`onCharacteristicWrite` for a client write, `onNotificationSent` for a server
-     * notify). A stalled operation cannot wedge the queue forever -- `drain` is also kicked on
-     * disconnect, and a queue that outgrows the cap is dropped with a log line rather than growing
-     * without bound.
+     * So operations go one at a time, each released by its own completion callback. [LinkQueue] holds
+     * that rule and is tested without a radio. EVERY GATT operation goes through it, so "issued" and
+     * "completed" are the same set, and each piece of work gets one honest answer: done, or not.
+     *
+     * An earlier version kept one latch here, with three ways never to release it, and the net went
+     * silent after one exchange. It also dropped refused frames and still called the message sent.
+     * An answer now counts only for the operation it belongs to, a lost link fails what was waiting
+     * on it, and an operation without an answer fails after [OP_TIMEOUT_MS].
      */
-    private val pending = ArrayDeque<() -> Boolean>()
-    private var inFlight = false
-
-    /*
-     * THE WEDGE, AND WHY THE NET WORKED EXACTLY ONCE (Fold 6, Checkpoint beta).
-     *
-     * The Director reported that two-way traffic with the laptop succeeded ONCE only -- not never,
-     * which is the shape of a wiring bug, but once, which is the shape of a latch. It was one.
-     *
-     * `inFlight` is a single latch across the whole radio, set when an operation is issued and
-     * cleared by that operation completion callback. Three separate ways existed for a completion
-     * callback never to arrive, and every one of them left the latch set FOREVER: the queue would
-     * accept frames, never drain them, and `transmit` would go on returning true. The panel says the
-     * net is open, the peer is listed as linked, and nothing moves. Precisely the silent failure
-     * this class own header calls the enemy here more than anywhere.
-     *
-     *   1. **A peer that disconnects mid-operation.** A notify in flight to a central that walks out
-     *      of range gets no `onNotificationSent`. The queue own comment claimed that drain is also
-     *      kicked on disconnect -- it says so a few lines above. NOTHING IN EITHER
-     *      `onConnectionStateChange` EVER CALLED IT. The safeguard was documented and never written,
-     *      which is worse than absent: it stopped anyone looking.
-     *
-     *   2. **Discovery operations that bypassed the queue but completed through it.**
-     *      `onServicesDiscovered` fired `writeDescriptor` and `readCharacteristic` back to back,
-     *      directly. BLE permits one outstanding operation per connection, so the second was refused
-     *      outright -- which is why a peer could sit on the pending-callsign ellipsis. Worse, the
-     *      descriptor `onDescriptorWrite` then called `operationComplete()` for an operation the
-     *      queue never issued, releasing whatever WAS in flight and letting the next frame go out on
-     *      top of it. Two bugs pointing opposite ways: one op that never completes, one completion
-     *      with no op.
-     *
-     *   3. **A callback that returned before releasing.** `onCharacteristicRead` returned early on a
-     *      non-callsign read or a non-success status without clearing the latch.
-     *
-     * The fixes are those three, plus a watchdog. EVERY GATT operation now goes through this queue
-     * -- MTU request, service discovery, descriptor write, callsign read, notify, write -- so
-     * "issued" and "completed" are the same set. Every completion path releases exactly once.
-     * Disconnect drains. And because BLE will always find a fourth way not to call back, an
-     * operation still outstanding after [OP_TIMEOUT_MS] releases itself and says so in the log.
-     *
-     * The watchdog is not a substitute for the other three. It is the admission that a radio own
-     * liveness cannot be proven from inside the radio.
-     */
-
-    /** Rises with every issued operation, so a late callback cannot release a newer one. */
-    private var opToken = 0
-
     private val main = Handler(Looper.getMainLooper())
+
+    private val queue: LinkQueue = LinkQueue { token -> main.postDelayed({ operationTimedOut(token) }, OP_TIMEOUT_MS) }
 
     /*
      * ONE THREAD OWNS ALL OF IT.
      *
-     * `pending`, `inFlight`, `subscribers`, `clients` and `mtus` are plain unsynchronised
+     * `queue`, `subscribers`, `clients`, `names` and `mtus` are plain unsynchronised
      * collections, and GATT callbacks arrive on a BINDER thread while `transmit` is called from the
      * UI. That is a data race on every one of them: iterating `subscribers` while the stack is
      * adding one is a ConcurrentModificationException in the middle of a transmission, and a latch
@@ -248,62 +239,22 @@ class FieldNetRadio(
         if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
     }
 
-    private fun enqueue(op: () -> Boolean) = onRadioThread {
-        if (pending.size >= MAX_QUEUED_OPS) {
-            // Reported, not silently discarded: a full queue means the link is far slower than the
-            // Operator is typing, and that is worth knowing.
-            onLog("Field net: transmit queue full, dropping the oldest frame.")
-            pending.removeFirstOrNull()
-        }
-        pending.addLast(op)
-        drain()
+    private fun completed(address: String, op: LinkOp, ok: Boolean) = onRadioThread {
+        queue.complete(address, op, ok)
     }
 
-    private fun drain() {
-        if (inFlight) return
-        while (pending.isNotEmpty()) {
-            val op = pending.removeFirst()
-            inFlight = true
-            opToken += 1
-            // An operation the stack refuses outright never gets a completion callback, so it must
-            // not leave the queue wedged -- release immediately and move on to the next.
-            if (runCatching { op() }.getOrDefault(false)) {
-                armWatchdog(opToken)
-                return
-            }
-            inFlight = false
+    private fun operationTimedOut(token: Int) {
+        if (queue.timeout(token)) onLog("Field net: a frame timed out unacknowledged; the link may be gone.")
+    }
+
+    private fun identify(address: String, callsign: String) {
+        names[address] = callsign
+        _state.update { s ->
+            s.copy(peers = s.peers.map { if (it.address == address) it.copy(callsign = callsign) else it })
         }
     }
 
-    /**
-     * Release an operation the stack accepted and then never reported on.
-     *
-     * Tokened, so a completion arriving at the same moment as the timeout cannot release the
-     * operation AFTER it -- the exact double-release that bug 2 above was.
-     */
-    private fun armWatchdog(token: Int) {
-        main.postDelayed({
-            if (inFlight && opToken == token) {
-                onLog("Field net: a frame timed out unacknowledged; the link may be gone.")
-                inFlight = false
-                drain()
-            }
-        }, OP_TIMEOUT_MS)
-    }
-
-    private fun operationComplete() = onRadioThread {
-        inFlight = false
-        drain()
-    }
-
-    /** A peer went away. Whatever was outstanding to it is never completing. */
-    private fun releaseForDisconnect(address: String) = onRadioThread {
-        if (inFlight) {
-            onLog("Field net: $address dropped mid-frame; releasing the transmit queue.")
-            inFlight = false
-        }
-        drain()
-    }
+    private fun countListeners() = _state.update { it.copy(listening = subscribers.size) }
 
     // ─────────────────────────────────────────────────────────────────────────────
     // Lifecycle
@@ -326,9 +277,57 @@ class FieldNetRadio(
 
     /** Recheck the preconditions and report, without starting anything. */
     fun survey(callsign: String) {
+        watchRadioPower()
         val cs = FieldCallsign.normalise(callsign)
         val blocked = blockedReason()
-        _state.update { it.copy(callsign = cs, status = blocked?.first ?: it.status, detail = blocked?.second) }
+        _state.update {
+            when {
+                blocked != null -> it.copy(callsign = cs, status = blocked.first, detail = blocked.second)
+                isOpen -> it.copy(callsign = cs)
+                // Nothing stands in the way any more, so the last reason must not stay on screen.
+                else -> it.copy(
+                    callsign = cs, status = FieldNetStatus.STOWED,
+                    detail = it.detail.takeIf { _ -> it.status == FieldNetStatus.STOWED },
+                )
+            }
+        }
+    }
+
+    /** Goes out with the next message, and to every unit that reads the callsign from now on. */
+    fun setCallsign(callsign: String) {
+        val cs = FieldCallsign.normalise(callsign)
+        _state.update { it.copy(callsign = cs) }
+    }
+
+    private var powerReceiver: BroadcastReceiver? = null
+
+    /** Bluetooth can be switched off under an open net. Nothing else would say so. */
+    private fun watchRadioPower() {
+        if (powerReceiver != null || adapter == null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                when (intent?.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+                    BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
+                        close()
+                        _state.update {
+                            it.copy(status = FieldNetStatus.RADIO_OFF, detail = "BLUETOOTH RADIO IS POWERED DOWN")
+                        }
+                    }
+                    BluetoothAdapter.STATE_ON -> survey(_state.value.callsign)
+                }
+            }
+        }
+        ContextCompat.registerReceiver(
+            context, receiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        powerReceiver = receiver
+    }
+
+    /** COMMS is gone for good. */
+    fun dispose() {
+        close()
+        powerReceiver?.let { runCatching { context.unregisterReceiver(it) } }
+        powerReceiver = null
     }
 
     private fun blockedReason(): Pair<FieldNetStatus, String>? = when {
@@ -340,6 +339,8 @@ class FieldNetRadio(
 
     @SuppressLint("MissingPermission")   // every path is gated on hasClearance() above
     fun open(callsign: String) {
+        if (isOpen) return
+        watchRadioPower()
         val cs = FieldCallsign.normalise(callsign)
         _state.update { it.copy(callsign = cs) }
 
@@ -368,6 +369,7 @@ class FieldNetRadio(
         _state.update {
             it.copy(status = FieldNetStatus.LISTEN_ONLY, detail = "REGISTERING SERVICE\u2026")
         }
+        isOpen = true
         onLog("Field net opening as $cs.")
 
         startServer(cs)
@@ -379,26 +381,32 @@ class FieldNetRadio(
         }
     }
 
+    /** @param why shown on the strip when it wasn't the Operator who closed it. */
     @SuppressLint("MissingPermission")
-    fun close() {
+    fun close(why: String? = null) {
+        if (!isOpen) return
+        isOpen = false
         runCatching { if (hasClearance()) adapter?.bluetoothLeScanner?.stopScan(scanCallback) }
         runCatching { if (hasClearance()) adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback) }
         clients.values.forEach { runCatching { it.close() } }
         clients.clear()
         subscribers.clear()
         mtus.clear()
-        pending.clear()
-        inFlight = false
-        // Any armed watchdog is tokened against an operation that no longer exists; bumping the
-        // token here means a timer already in the looper queue cannot touch a reopened net.
-        opToken += 1
+        names.clear()
         serviceReady = false
+        main.removeCallbacks(lostCheck)
+        // Whatever had arrived in part never will be whole now.
+        reassembler.expire(Long.MAX_VALUE).forEach { onLost(it) }
         reassembler.reset()
         runCatching { gattServer?.close() }
         gattServer = null
         outboundChar = null
-        _state.update { it.copy(status = FieldNetStatus.STOWED, peers = emptyList(), detail = null) }
+        _state.update {
+            it.copy(status = FieldNetStatus.STOWED, peers = emptyList(), detail = why, listening = 0)
+        }
         onLog("Field net stowed.")
+        // Last, because each message still waiting reports here that it wasn't sent.
+        queue.clear()
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
@@ -457,7 +465,8 @@ class FieldNetRadio(
     private val serverCallback = object : BluetoothGattServerCallback() {
 
         @SuppressLint("MissingPermission")
-        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) = onRadioThread {
+            if (!isOpen) return@onRadioThread
             // Registration is ASYNCHRONOUS. Advertising used to start the moment `addService` was
             // called, so a peer that connected quickly could discover an empty service list and see
             // a device with nothing on it. Advertising now waits for this.
@@ -465,7 +474,7 @@ class FieldNetRadio(
             if (!serviceReady) {
                 onLog("Field net: GATT service registration failed (status $status).")
                 _state.update { it.copy(detail = "GATT SERVICE REGISTRATION FAILED") }
-                return
+                return@onRadioThread
             }
             beginAdvertising()
         }
@@ -500,9 +509,8 @@ class FieldNetRadio(
             gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
         }
 
-        override fun onNotificationSent(device: BluetoothDevice, status: Int) {
-            operationComplete()
-        }
+        override fun onNotificationSent(device: BluetoothDevice, status: Int) =
+            completed(device.address, LinkOp.NOTIFY, status == BluetoothGatt.GATT_SUCCESS)
 
         /*
          * MTU IS NEGOTIATED ONCE PER CONNECTION AND THE SERVER IS TOLD, NOT ASKED.
@@ -543,7 +551,8 @@ class FieldNetRadio(
             if (descriptor.uuid == cccdUuid) {
                 val on = value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
                 onRadioThread {
-                    if (on) subscribers += device else subscribers -= device
+                    if (on && isOpen) subscribers += device else subscribers -= device
+                    countListeners()
                 }
                 onLog(
                     if (on) "Field net: ${device.address} is listening."
@@ -556,18 +565,17 @@ class FieldNetRadio(
         }
 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) = onRadioThread {
-            mtus[device.address] = mtu
+            if (isOpen) mtus[device.address] = mtu
         }
 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             if (newState != BluetoothProfile.STATE_DISCONNECTED) return
             onRadioThread {
                 subscribers -= device
-                mtus -= device.address
-                markUnlinked(device.address)
-                // A notify in flight to this central is never going to be acknowledged. This is the
-                // release the queue own comment promised and never had.
-                releaseForDisconnect(device.address)
+                countListeners()
+                queue.drop(device.address, setOf(LinkOp.NOTIFY))
+                // The link we opened to the same unit, if there is one, reports for itself.
+                if (device.address !in clients) forget(device.address)
             }
         }
     }
@@ -624,6 +632,7 @@ class FieldNetRadio(
 
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartFailure(errorCode: Int) {
+            if (!isOpen) return
             val why = when (errorCode) {
                 ADVERTISE_FAILED_DATA_TOO_LARGE -> "advertisement payload too large"
                 ADVERTISE_FAILED_TOO_MANY_ADVERTISERS -> "no advertising slots free"
@@ -662,6 +671,7 @@ class FieldNetRadio(
     private val scanCallback = object : ScanCallback() {
         @SuppressLint("MissingPermission")
         override fun onScanResult(callbackType: Int, result: ScanResult) {
+            if (!isOpen) return
             val address = result.device.address
             val known = _state.value.peers.any { it.address == address }
             _state.update { s ->
@@ -676,6 +686,7 @@ class FieldNetRadio(
         }
 
         override fun onScanFailed(errorCode: Int) {
+            if (!isOpen) return
             onLog("Field net: scan failed (error $errorCode).")
             _state.update { it.copy(detail = "SCAN FAILED — ERROR $errorCode") }
         }
@@ -683,106 +694,50 @@ class FieldNetRadio(
 
     @SuppressLint("MissingPermission")
     private fun connect(device: BluetoothDevice) = onRadioThread {
-        if (clients.containsKey(device.address)) return@onRadioThread
-        clients[device.address] = device.connectGatt(context, false, clientCallback)
+        if (!isOpen || clients.containsKey(device.address)) return@onRadioThread
+        val gatt: BluetoothGatt? = device.connectGatt(context, false, clientCallback)
+        // No link object means no callback either, so the next sighting has to try again.
+        if (gatt != null) clients[device.address] = gatt else forget(device.address)
     }
 
     private val clientCallback = object : BluetoothGattCallback() {
 
-        @SuppressLint("MissingPermission")
-        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) = onRadioThread {
+            val address = gatt.device.address
             when (newState) {
-                BluetoothProfile.STATE_CONNECTED -> {
-                    // Ask for the largest MTU the spec allows. Whatever comes back is what the
-                    // chunker is told; the default of 23 is survivable but slow.
-                    //
-                    // Through the queue like everything else: this is a GATT operation and it
-                    // occupies the one outstanding slot exactly as a write does. Issuing it
-                    // directly is how the connect path used to collide with a transmit already
-                    // under way to another peer.
-                    enqueue { gatt.requestMtu(FieldLink.MAX_CHUNK_BYTES + 5) }
-                }
-                BluetoothProfile.STATE_DISCONNECTED -> onRadioThread {
-                    clients.remove(gatt.device.address)?.let { runCatching { it.close() } }
-                    mtus -= gatt.device.address
-                    markUnlinked(gatt.device.address)
-                    releaseForDisconnect(gatt.device.address)
-                }
-            }
-        }
-
-        @SuppressLint("MissingPermission")
-        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-            onRadioThread { mtus[gatt.device.address] = mtu }
-            operationComplete()             // releases the requestMtu above
-            enqueue { gatt.discoverServices() }
-        }
-
-        @SuppressLint("MissingPermission")
-        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-            operationComplete()             // releases the discoverServices above
-            val service = gatt.getService(serviceUuid) ?: run {
-                // Scanned on our service filter and then does not have it. Nothing to do with this
-                // peer; drop it rather than leaving a link that can never carry anything.
-                runCatching { gatt.disconnect() }
-                return
-            }
-
-            /*
-             * THESE TWO USED TO BE FIRED BACK TO BACK, DIRECTLY, AND THE SECOND ONE ALWAYS LOST.
-             *
-             * One outstanding GATT operation per connection is the whole rule. A descriptor write
-             * immediately followed by a characteristic read means the read is refused by the stack
-             * -- silently, by return value -- so the peer sat on the pending-callsign ellipsis and
-             * the reason was invisible. Queued, they run in order, each released by its own
-             * callback.
-             */
-
-            // Subscribe to their outbound so a far unit notifications reach us too, not only its
-            // writes. Two units each end up with a write path and a notify path; either alone works.
-            service.getCharacteristic(outboundUuid)?.let { ch ->
-                gatt.setCharacteristicNotification(ch, true)   // local only; not a GATT operation
-                ch.getDescriptor(cccdUuid)?.let { d ->
-                    enqueue {
-                        @Suppress("DEPRECATION")
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            gatt.writeDescriptor(
-                                d, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                            ) == BluetoothStatusCodes.SUCCESS
-                        } else {
-                            d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                            gatt.writeDescriptor(d)
-                        }
+                BluetoothProfile.STATE_CONNECTED -> if (isCurrent(gatt)) prepareLink(gatt)
+                BluetoothProfile.STATE_DISCONNECTED -> {
+                    runCatching { gatt.close() }
+                    if (isCurrent(gatt)) {
+                        clients.remove(address)
+                        queue.drop(address, LinkOp.entries.toSet() - LinkOp.NOTIFY)
+                        forget(address)
                     }
                 }
             }
-
-            // Read their callsign so the peer list shows an identity rather than a MAC address.
-            service.getCharacteristic(callsignUuid)?.let { ch ->
-                enqueue { gatt.readCharacteristic(ch) }
-            }
-
-            markLinked(gatt.device.address)
         }
+
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) = onRadioThread {
+            if (status == BluetoothGatt.GATT_SUCCESS && isCurrent(gatt)) mtus[gatt.device.address] = mtu
+            queue.complete(gatt.device.address, LinkOp.MTU, status == BluetoothGatt.GATT_SUCCESS)
+        }
+
+        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) =
+            completed(gatt.device.address, LinkOp.DISCOVER, status == BluetoothGatt.GATT_SUCCESS)
 
         override fun onCharacteristicRead(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
             status: Int,
-        ) {
-            // Released FIRST and unconditionally. This used to return early on a non-callsign
-            // read or a non-success status, and every one of those returns left the queue latched
-            // shut for the rest of the session.
-            operationComplete()
-            if (characteristic.uuid != callsignUuid || status != BluetoothGatt.GATT_SUCCESS) return
-            val cs = FieldCallsign.normalise(String(value, Charsets.UTF_8))
-            _state.update { s ->
-                s.copy(peers = s.peers.map {
-                    if (it.address == gatt.device.address) it.copy(callsign = cs) else it
-                })
+        ) = onRadioThread {
+            val ok = status == BluetoothGatt.GATT_SUCCESS
+            if (ok && isCurrent(gatt) && characteristic.uuid == callsignUuid) {
+                val cs = FieldCallsign.normalise(String(value, Charsets.UTF_8))
+                identify(gatt.device.address, cs)
+                onLog("Field net: link established with $cs.")
             }
-            onLog("Field net: link established with $cs.")
+            queue.complete(gatt.device.address, LinkOp.READ, ok)
         }
 
         override fun onCharacteristicChanged(
@@ -798,21 +753,85 @@ class FieldNetRadio(
             characteristic: BluetoothGattCharacteristic,
             status: Int,
         ) {
-            // Releases the queue. Without this every chunk after the first was dropped.
+            // The far unit's own answer to a write, and the only receipt Bluetooth gives.
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 onLog("Field net: a frame failed to send (status $status).")
             }
-            operationComplete()
+            completed(gatt.device.address, LinkOp.WRITE, status == BluetoothGatt.GATT_SUCCESS)
         }
 
         override fun onDescriptorWrite(
             gatt: BluetoothGatt,
             descriptor: BluetoothGattDescriptor,
             status: Int,
-        ) {
-            operationComplete()
+        ) = completed(gatt.device.address, LinkOp.SUBSCRIBE, status == BluetoothGatt.GATT_SUCCESS)
+    }
+
+    private fun isCurrent(gatt: BluetoothGatt) = clients[gatt.device.address] === gatt
+
+    /**
+     * Bring a new link up: packet size, then the far unit's services, then its name.
+     *
+     * Ask for the largest MTU the spec allows. If that's refused or never answered the default of 23
+     * is slow but works, so the next step comes either way.
+     */
+    @SuppressLint("MissingPermission")
+    private fun prepareLink(gatt: BluetoothGatt) {
+        val address = gatt.device.address
+        queue.add(address, LinkOp.MTU, listOf({ gatt.requestMtu(FieldLink.MAX_CHUNK_BYTES + 5) })) {
+            if (isCurrent(gatt)) {
+                queue.add(address, LinkOp.DISCOVER, listOf({ gatt.discoverServices() })) { found ->
+                    if (isCurrent(gatt)) adoptLink(gatt, found)
+                }
+            }
         }
     }
+
+    @SuppressLint("MissingPermission")
+    private fun adoptLink(gatt: BluetoothGatt, found: Boolean) {
+        val address = gatt.device.address
+        val service = if (found) gatt.getService(serviceUuid) else null
+        if (service == null) {
+            // Nothing can be sent over this link. Dropped, so the next sighting tries again.
+            runCatching { gatt.disconnect() }
+            return
+        }
+
+        // Subscribe to their outbound so a far unit notifications reach us too, not only its
+        // writes. Two units each end up with a write path and a notify path; either alone works.
+        service.getCharacteristic(outboundUuid)?.let { ch ->
+            gatt.setCharacteristicNotification(ch, true)   // local only; not a GATT operation
+            ch.getDescriptor(cccdUuid)?.let { d ->
+                val subscribe = {
+                    @Suppress("DEPRECATION")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        gatt.writeDescriptor(
+                            d, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                        ) == BluetoothStatusCodes.SUCCESS
+                    } else {
+                        d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                        gatt.writeDescriptor(d)
+                    }
+                }
+                queue.add(address, LinkOp.SUBSCRIBE, listOf(subscribe)) { ok ->
+                    if (!ok && isOpen) onLog("Field net: $address refused our subscription.")
+                }
+            }
+        }
+
+        // Read their callsign so the peer list shows an identity rather than a MAC address.
+        service.getCharacteristic(callsignUuid)?.let { ch ->
+            queue.add(address, LinkOp.READ, listOf({ gatt.readCharacteristic(ch) })) { ok ->
+                if (!ok && isOpen) onLog("Field net: $address did not give its callsign.")
+            }
+        }
+
+        markLinked(address)
+    }
+
+    /** Null until the far unit's services are known. A link without it can't carry anything yet. */
+    private fun inboundOf(gatt: BluetoothGatt): BluetoothGattCharacteristic? =
+        gatt.getService(serviceUuid)?.getCharacteristic(inboundUuid)
 
     // ─────────────────────────────────────────────────────────────────────────────
     // Traffic
@@ -828,9 +847,15 @@ class FieldNetRadio(
      * was not, and every module downstream of it assumes it is.
      */
     private fun ingest(peerAddress: String, value: ByteArray) = onRadioThread {
+        val isSelfTest = peerAddress == LOOPBACK_PEER
+        if (!isOpen && !isSelfTest) return@onRadioThread
         val chunk = String(value, Charsets.UTF_8)
         when (val event = reassembler.accept(peerAddress, chunk, System.currentTimeMillis())) {
-            is LinkEvent.Received -> onReceive(event.tx)
+            is LinkEvent.Received -> {
+                if (!isSelfTest) identify(peerAddress, event.tx.callsign)
+                onReceive(event.tx, isSelfTest)
+            }
+            is LinkEvent.Echo -> identify(peerAddress, event.tx.callsign)
             is LinkEvent.Partial -> Unit    // ordinary; not worth a log line per chunk
             is LinkEvent.Rejected -> when (event.reason) {
                 // Another app writing to us, and a duplicate write retry, are both normal noise on a
@@ -840,75 +865,106 @@ class FieldNetRadio(
                     onLog("Field net: a unit on an incompatible protocol tried to transmit.")
                 RejectReason.MALFORMED_HEADER, RejectReason.MALFORMED_BODY ->
                     onLog("Field net: malformed frame from $peerAddress discarded.")
-                RejectReason.STALE ->
-                    onLog("Field net: an incomplete transmission from $peerAddress expired.")
+            }
+        }
+        reportLost()
+    }
+
+    private val lostCheck = Runnable { reportLost() }
+
+    /** Says which messages stopped halfway, and looks again while another one still might. */
+    private fun reportLost() {
+        reassembler.expire(System.currentTimeMillis()).forEach { onLost(it) }
+        main.removeCallbacks(lostCheck)
+        if (reassembler.inFlight > 0) main.postDelayed(lostCheck, LOST_CHECK_MS)
+    }
+
+    /**
+     * Decide who a message goes to, without sending it. [send] does that.
+     *
+     * Two steps, so the caller can put the message on screen as SENDING before the first answer
+     * comes, and can leave it in the box when there is nobody to send it to.
+     *
+     * @param wireId the number it had before, when it's sent again.
+     * @param skip addresses that already have it.
+     */
+    fun plan(text: String, recipient: String, wireId: Int? = null, skip: Set<String> = emptySet()): SendPlan {
+        if (!isOpen) return SendPlan.Refused("FIELD NET IS NOT OPEN")
+        if (!hasClearance()) return SendPlan.Refused("NEARBY-DEVICE CLEARANCE NOT GRANTED")
+        // Only links that are ready. A connection attempt is in `clients` from its first moment, and
+        // counting those is how a message to nobody was shown as sent.
+        val writable = clients.filterValues { inboundOf(it) != null }.keys
+        val routes = writable.map { Route(it, names[it], receipt = true) } +
+            subscribers.map { it.address }.filter { it !in writable }.map { Route(it, names[it], receipt = false) }
+
+        return when (val choice = DeliveryPlan.choose(routes, recipient, skip)) {
+            is DeliveryPlan.Choice.Refused -> SendPlan.Refused(choice.reason)
+            is DeliveryPlan.Choice.Go -> {
+                if (wireId == null) msgId = (msgId + 1) % FieldLink.MSG_ID_WRAP
+                SendPlan.Ready(
+                    wireId = wireId ?: msgId,
+                    // The recipient rides in the frame; the RADIO still sends to everyone, because BLE
+                    // has no addressing of its own. That is the honest shape and the UI says so:
+                    // addressing routes, it does not conceal.
+                    tx = FieldTransmission(_state.value.callsign, text, recipient),
+                    counted = choice.counted,
+                    others = choice.others,
+                )
             }
         }
     }
 
-    /**
-     * Transmit to every peer that can hear us.
-     *
-     * Returns false when there is nobody to transmit TO, so the caller can say so rather than
-     * appending a message to the log that went nowhere.
-     */
+    /** Send it. [onSettled] is called once, when every unit that counts has answered or failed to. */
+    fun send(plan: SendPlan.Ready, onSettled: (DeliveryReport) -> Unit) {
+        val tally = DeliveryTally(plan.counted, onSettled)
+        plan.counted.forEach { route -> deliver(plan, route) { ok -> tally.settle(route, ok) } }
+        plan.others.forEach { route -> deliver(plan, route) { } }
+    }
+
     @SuppressLint("MissingPermission")
-    fun transmit(text: String, recipient: String = FieldLink.BROADCAST): Boolean {
-        if (!hasClearance()) return false
-        // Snapshotted before anything else touches them: these are the radio-thread collections and
-        // this call comes off the UI, which is the same thread, but a snapshot makes the read
-        // explicit rather than incidental.
-        val listeners = subscribers.toList()
-        val linked = clients.values.toList()
-        if (listeners.isEmpty() && linked.isEmpty()) return false
-
-        // The recipient rides in the frame; the RADIO still sends to everyone, because BLE has no
-        // addressing of its own. That is the honest shape and the UI says so: addressing routes,
-        // it does not conceal.
-        val tx = FieldTransmission(_state.value.callsign, text, recipient)
-        msgId = (msgId + 1) % FieldLink.MSG_ID_WRAP
-
+    private fun deliver(plan: SendPlan.Ready, route: Route, onDone: (Boolean) -> Unit) {
         // Chunk per peer: MTUs are negotiated per connection, and sending everyone the smallest
-        // peer's chunks would slow every link down to the worst one on the net. Every frame goes
-        // through the queue -- see its comment for what firing them in a loop actually did.
-        listeners.forEach { device ->
-            val ch = outboundChar ?: return@forEach
-            FieldLink.chunkTransmission(tx, msgId, FieldLink.payloadForMtu(mtuFor(device.address)))
-                .forEach { chunk ->
-                    val bytes = chunk.toByteArray(Charsets.UTF_8)
-                    enqueue {
-                        @Suppress("DEPRECATION")
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            gattServer?.notifyCharacteristicChanged(device, ch, false, bytes) ==
-                                BluetoothStatusCodes.SUCCESS
-                        } else {
-                            ch.value = bytes
-                            gattServer?.notifyCharacteristicChanged(device, ch, false) == true
-                        }
-                    }
-                }
-        }
+        // peer's chunks would slow every link down to the worst one on the net.
+        val chunks = FieldLink.chunkTransmission(plan.tx, plan.wireId, FieldLink.payloadForMtu(mtuFor(route.address)))
+            .map { it.toByteArray(Charsets.UTF_8) }
 
-        linked.forEach { gatt ->
-            val ch = gatt.getService(serviceUuid)?.getCharacteristic(inboundUuid) ?: return@forEach
-            FieldLink.chunkTransmission(tx, msgId, FieldLink.payloadForMtu(mtuFor(gatt.device.address)))
-                .forEach { chunk ->
-                    val bytes = chunk.toByteArray(Charsets.UTF_8)
-                    enqueue {
-                        @Suppress("DEPRECATION")
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            gatt.writeCharacteristic(
-                                ch, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                            ) == BluetoothStatusCodes.SUCCESS
-                        } else {
-                            ch.value = bytes
-                            ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                            gatt.writeCharacteristic(ch)
-                        }
+        if (route.receipt) {
+            val gatt = clients[route.address]
+            val ch = gatt?.let { inboundOf(it) }
+            if (gatt == null || ch == null) return onDone(false)
+            val steps = chunks.map { bytes ->
+                {
+                    @Suppress("DEPRECATION")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        gatt.writeCharacteristic(
+                            ch, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                        ) == BluetoothStatusCodes.SUCCESS
+                    } else {
+                        ch.value = bytes
+                        ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                        gatt.writeCharacteristic(ch)
                     }
                 }
+            }
+            queue.add(route.address, LinkOp.WRITE, steps, onDone)
+        } else {
+            val device = subscribers.firstOrNull { it.address == route.address }
+            val ch = outboundChar
+            if (device == null || ch == null) return onDone(false)
+            val steps = chunks.map { bytes ->
+                {
+                    @Suppress("DEPRECATION")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        gattServer?.notifyCharacteristicChanged(device, ch, false, bytes) ==
+                            BluetoothStatusCodes.SUCCESS
+                    } else {
+                        ch.value = bytes
+                        gattServer?.notifyCharacteristicChanged(device, ch, false) == true
+                    }
+                }
+            }
+            queue.add(route.address, LinkOp.NOTIFY, steps, onDone)
         }
-        return true
     }
 
     /*
@@ -958,14 +1014,14 @@ class FieldNetRadio(
             else -> "SERVICE DOWN"
         }
         parts += "${subscribers.size} LISTENING"
-        parts += "${clients.size} LINKED"
+        parts += "${clients.values.count { inboundOf(it) != null }} LINKED"
         val mtu = mtus.values.maxOrNull()
         if (mtu != null) parts += "MTU $mtu"
-        if (pending.isNotEmpty()) parts += "${pending.size} QUEUED"
+        if (queue.waitingCount > 0) parts += "${queue.waitingCount} QUEUED"
         // The latch, on the readout. A queue with frames in it and nothing in flight is a stall the
         // Operator can see; the whole reason this report exists is that the last one could not
         // distinguish its own states.
-        parts += if (inFlight) "FRAME IN FLIGHT" else "QUEUE CLEAR"
+        parts += if (queue.inFlight) "FRAME IN FLIGHT" else "QUEUE CLEAR"
         return parts.joinToString(" \u00b7 ")
     }
 
@@ -993,11 +1049,14 @@ class FieldNetRadio(
         s.copy(peers = s.peers.map { if (it.address == address) it.copy(linked = true) else it })
     }
 
-    private fun markUnlinked(address: String) = _state.update { s ->
+    /** Nothing links us to this address any more. */
+    private fun forget(address: String) {
+        mtus -= address
+        names -= address
         // Dropped entirely rather than shown greyed out: a peer that is gone is gone, and a stale
         // row that still reads like a contact is the kind of confidently-wrong readout the RADIO
         // reception meter was rebuilt to avoid.
-        s.copy(peers = s.peers.filterNot { it.address == address })
+        _state.update { s -> s.copy(peers = s.peers.filterNot { it.address == address }) }
     }
 
     private companion object {
@@ -1006,9 +1065,6 @@ class FieldNetRadio(
 
         /** Shown until the peer's callsign characteristic has been read. */
         const val PENDING_CALLSIGN = "…"
-
-        /** Far enough above any real message chunk count to only catch a runaway. */
-        const val MAX_QUEUED_OPS = 256
 
         /**
          * How long one GATT operation may stay outstanding before the queue gives up on it.
@@ -1019,6 +1075,9 @@ class FieldNetRadio(
          * callback that is NEVER COMING, and those do not get faster with waiting.
          */
         const val OP_TIMEOUT_MS = 5_000L
+
+        /** Just past the reassembler's own limit, so one look is usually enough. */
+        const val LOST_CHECK_MS = 31_000L
 
         /** Peer key for the loopback self-test, so it cannot collide with a real address. */
         const val LOOPBACK_PEER = "LOOPBACK"
