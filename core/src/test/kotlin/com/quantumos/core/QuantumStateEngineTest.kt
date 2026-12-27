@@ -90,10 +90,11 @@ class QuantumStateEngineTest {
     @Test
     fun beaconOn_forceDropsStealth_signallingTakesPriority() = runTest {
         val engine = QuantumStateEngine(this, BootPace.SNAPPY)
+        engine.beacon.attach(ObedientTorch(engine))
         engine.toggleStealthMode()
         assertTrue(engine.masterState.value.environment.isStealthMode)
 
-        engine.toggleBeacon() // turning Beacon ON must auto-release Stealth
+        engine.askBeacon() // turning Beacon ON must auto-release Stealth
         assertTrue(engine.masterState.value.environment.isBeaconActive)
         assertFalse(engine.masterState.value.environment.isStealthMode)
     }
@@ -101,9 +102,10 @@ class QuantumStateEngineTest {
     @Test
     fun beaconOff_leavesStealthUntouched() = runTest {
         val engine = QuantumStateEngine(this, BootPace.SNAPPY)
-        engine.toggleBeacon()                 // on
+        engine.beacon.attach(ObedientTorch(engine))
+        engine.askBeacon()                    // on
         engine.toggleStealthMode()            // stealth on after beacon (allowed)
-        engine.toggleBeacon()                 // off — must not flip stealth
+        engine.askBeacon()                    // off — must not flip stealth
         assertFalse(engine.masterState.value.environment.isBeaconActive)
         assertTrue(engine.masterState.value.environment.isStealthMode)
     }

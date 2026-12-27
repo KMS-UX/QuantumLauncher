@@ -76,7 +76,15 @@ class SherpaKokoroVoiceEngine(context: Context) : VoiceEngine {
         worker.execute { initialise() }
     }
 
+    /*
+     * Everything from here to the end of the first synthesis is native code that can end the process
+     * without an exception, so [StartGuard] is armed around it. A throwaway synthesis belongs in here
+     * for the same reason: missing speech data may show only then. It also takes the cold cost, so
+     * the first real line starts quickly.
+     */
     private fun initialise() {
+        val guard = VoiceModelProvisioner.guard(appContext)
+        var armed = false
         try {
             val status = VoiceModelProvisioner.status(appContext)
             // The patched voices file is the model's own voices.bin with one slot overwritten by our
@@ -96,6 +104,12 @@ class SherpaKokoroVoiceEngine(context: Context) : VoiceEngine {
                 return
             }
             h2Sid = voices.sid
+            if (!guard.arm()) {
+                fault(if (guard.held) "LAST START STOPPED THE APP" else "START GUARD NOT WRITTEN")
+                _readyState.value = VoiceReadyState.UNAVAILABLE
+                return
+            }
+            armed = true
             val config = OfflineTtsConfig(
                 model = OfflineTtsModelConfig(
                     kokoro = OfflineTtsKokoroModelConfig(
@@ -120,21 +134,17 @@ class SherpaKokoroVoiceEngine(context: Context) : VoiceEngine {
             sampleRate = engine.sampleRate()
             tts = engine
             _lastFault = ""
-            _readyState.value = VoiceReadyState.READY
+            _readyState.value = VoiceReadyState.READY   // a line that comes in now waits its turn here
+            runCatching { engine.generateWithConfig(".", GenerationConfig(sid = h2Sid, speed = SPEED)) }
+            VoiceModelProvisioner.confirmRuns(appContext)
         } catch (t: Throwable) {
             // The big one: UnsatisfiedLinkError here means the sherpa JNI libs never made it into
             // the APK, which presents on-device as "H2 selected, model imported, still not her
             // voice" — indistinguishable by ear from a dozen other causes until now.
             fault("ENGINE INIT FAILED", t)
             _readyState.value = VoiceReadyState.UNAVAILABLE
-        }
-    }
-
-    override fun warmUp() {
-        worker.execute {
-            if (!isReady) return@execute
-            // Throwaway synth so the first real line pays no cold cost (hides in the Scan beat).
-            runCatching { tts?.generateWithConfig(".", GenerationConfig(sid = h2Sid, speed = SPEED)) }
+        } finally {
+            if (armed) guard.done()
         }
     }
 
@@ -297,13 +307,5 @@ class SherpaKokoroVoiceEngine(context: Context) : VoiceEngine {
         private const val TARGET_RMS = 0.14f
         private const val PEAK_CEILING = 0.97f
         private const val MAX_GAIN = 8f
-
-        /**
-         * Race-free precondition for choosing this engine over the placeholder: the sherpa Kokoro
-         * model dir is provisioned. (Native-lib presence can only be known by trying to construct,
-         * which init handles — a missing lib degrades to UNAVAILABLE, not a crash.)
-         */
-        fun isSupported(context: Context): Boolean =
-            VoiceModelProvisioner.status(context).modelReady
     }
 }

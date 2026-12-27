@@ -48,7 +48,38 @@ QUARK's crisis check and the satellite dates. **Not tried on a phone yet.**
 since then stops there. This branch asks for the right one. QUARK's engine was set to "the latest
 version", which can no longer be packaged by our build tool, so it's fixed to 0.13.1, the tested one.
 
-**Try first on the unit:** record, lock the screen, talk for a minute, unlock, STOP, play it. Then
+**BEACON, the Home button and QUARK's voice (27 December 2026)**
+- BEACON reads ACTIVE only while Android reports the torch lit. Otherwise it says TORCH TAKEN BY CAMERA,
+  NO FLASH or FAULT, on HOME, in VITALITY, on STATUS and on QUARK's rail. One owner (`Beacon.kt` for the
+  rules, `BeaconTorch.kt` for the hardware) lives as long as the app, so closing a screen no longer puts
+  the lamp out. When the camera lets go it lights again by itself. When somebody switches the torch off
+  in Android's own panel, it stays off. QUARK speaks once the lamp has answered. Stealth drops when the
+  lamp is lit, not when it's asked for.
+- The Home button shows HOME from everywhere. Why it's done this way: `LauncherActivity` is `singleTask`,
+  because in the default mode Android only brings its task forward with the tool still on top. That mode
+  also closes everything above it in the same task, which would end playback and the radio, so every tool
+  now has a task of its own (`taskAffinity`, all in the app's manifest).
+  - *Home* puts the tool behind HOME, open. Its tile brings it back as it was, a file picker or a
+    permission dialog on top included, because tools keep the default launch mode.
+  - *Back* and the HOME line in a tool still close it and land on HOME, the task below it.
+  - *Recents* lists open tools by name and drops them once closed. Swiping one away closes it. A recording
+    goes on, because `RecorderService` holds it, not AUDIO's screen.
+  - *Results* come back to the tool that asked, because the picker sits in that tool's task.
+  - *QUARK* has her own task too: STOW returns to whatever was in front, another app included. Calling her
+    again closes a picker that she still had open.
+  - MAPS and SIGNAL stop measuring when they're off the screen, now that Home leaves them open.
+- A voice import is unpacked beside the old voice, checked file by file, and switched by renaming. A voice
+  or brain start that took the whole app down is not repeated: VOICE HELD or BRAIN HELD, with RETRY. If
+  QUARK-H2 can't start for another reason, the placeholder speaks, and ENGINE says why.
+- Also: her voice no longer stops after 200 lines. Plain orders such as "beacon off" work with the model
+  loaded, and "off" means off. A question survives turning the phone. STATUS shows the real state of her
+  model and voice. APPS notices installed and removed apps. LOCK says SCREEN COVERED, PHONE NOT LOCKED,
+  and boot no longer claims a biometric check.
+- **For the Director:** LOCK's words, its QUARK line and the BIOMETRICS boot line were changed because they
+  weren't true. The new words are plain status, not library canon.
+
+**Try first on the unit:** BEACON on, open CAM (the lamp goes dark), press HOME: the lamp lights
+again by itself, and LOG says that the camera had it. Then play RADIO, press HOME: HOME shows and the radio plays on. For recordings: record, lock the screen, talk for a minute, unlock, STOP, play it. Then
 record, press HOME, come back. Then COPY TO PHONE and look in the phone's own Recordings folder.
 
 ---

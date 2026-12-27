@@ -54,14 +54,6 @@ interface VoiceEngine {
     val lastLevelInfo: String get() = ""
 
     /**
-     * Warm the engine so the first real utterance is fast. Neural engines (Kokoro) pay a one-time
-     * cold cost — running a throwaway inference at boot / first Scan hides that cost inside the
-     * reactive beat (Phase 2a's cold-start trick, carried into 2b). No-op for engines with no cold
-     * cost. Safe to call before [isReady]; implementations should defer until ready.
-     */
-    fun warmUp() {}
-
-    /**
      * Speak [text]. [onStart] receives the wall-clock time (ms) audio actually begins — the anchor
      * for start-latency measurement. [onDone] fires when playback completes. If the engine is not
      * ready or errors, [onDone] is still called (immediately if need be) so the caller can always

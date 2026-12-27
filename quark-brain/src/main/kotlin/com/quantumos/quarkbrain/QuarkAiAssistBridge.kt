@@ -35,6 +35,7 @@ class QuarkAiAssistBridge(private val brain: QuarkOnDeviceBrain) : AiAssistBridg
             "QUARK BRAIN NOT ACQUIRED — open the QUARK assistant and acquire her neural weights first."
         is BrainReadyState.Transferring -> "QUARK BRAIN TRANSFERRING WEIGHTS — try again shortly."
         is BrainReadyState.Err -> "QUARK BRAIN ERROR — ${state.message}"
+        is BrainReadyState.Held -> "QUARK BRAIN HELD — the last load stopped the app. Open QUARK and tap RETRY."
         is BrainReadyState.Loading, is BrainReadyState.Present -> "QUARK BRAIN LOADING — try again shortly."
         is BrainReadyState.Loaded -> "QUARK BRAIN LOAD FAILED — try again."
     }

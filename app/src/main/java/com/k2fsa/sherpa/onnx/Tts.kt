@@ -155,6 +155,9 @@ class OfflineTts(
         } else {
             newFromFile(config)
         }
+        // QuantumOS addition: the library answers a bad config with 0, and every later call passes that
+        // 0 to native code that doesn't check it, which kills the whole app.
+        check(ptr != 0L) { "sherpa-onnx refused the voice files" }
     }
 
     fun sampleRate() = getSampleRate(ptr)

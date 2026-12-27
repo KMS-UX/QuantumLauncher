@@ -31,7 +31,7 @@ class QuarkVoiceEngine(context: Context) : VoiceEngine {
     override val isReady get() = _readyState.value == VoiceReadyState.READY
 
     // See VoiceEngine.engineLabel/lastFault. This engine sounding at all is itself a finding when
-    // the Operator selected QUARK-H2 — it means buildVoiceEngine() fell back — so it must be able
+    // the Operator selected QUARK-H2 — it means the runtime fell back — so it must be able
     // to name itself in the LOG rather than only being identifiable by ear.
     override val engineLabel = "PLACEHOLDER"
 

@@ -1,9 +1,12 @@
 package com.quantumos.shell.ai
 
 import android.content.Context
+import com.quantumos.core.StartGuard
+import com.quantumos.core.VoicePack
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
 
@@ -27,18 +30,9 @@ import java.io.RandomAccessFile
 object VoiceModelProvisioner {
 
     private const val ROOT = "quark_voice"
-    private const val MODEL_SUBDIR = "kokoro"
-    private const val MODEL_FILE = "model.onnx"
-    private const val TOKENS_FILE = "tokens.txt"
-    private const val DATA_DIR = "espeak-ng-data"
-    private const val ORIGINAL_VOICES_FILE = "voices.bin"          // shipped in the tarball, untouched
-    private const val PATCHED_VOICES_FILE = "voices-quark-h2.bin"  // original, with one slot = H2
     private const val H2_ASSET = "$ROOT/quark_voice_H2.f32"        // 510x256 float32, ONE speaker's block
 
-    private const val STYLE_ROWS = 510
-    private const val STYLE_DIM = 256
-    private const val BYTES_PER_FLOAT = 4
-    private const val BLOCK_BYTES = STYLE_ROWS * STYLE_DIM * BYTES_PER_FLOAT   // 522_240 — one speaker
+    private const val BLOCK_BYTES = VoicePack.VOICE_BLOCK_BYTES   // 522_240 — one speaker
 
     data class ModelStatus(
         val modelReady: Boolean,
@@ -51,28 +45,36 @@ object VoiceModelProvisioner {
     /** The patched voices file plus the speaker id (`sid`) at which QUARK-H2 lives inside it. */
     data class VoicesResult(val file: File, val sid: Int)
 
-    private fun modelDir(context: Context): File =
-        File(context.applicationContext.filesDir, "$ROOT/$MODEL_SUBDIR")
+    private var pack: VoicePack? = null
+    private var guard: StartGuard? = null
+
+    private fun root(context: Context) = File(context.applicationContext.filesDir, ROOT)
+
+    /** The model's folder. Its first use in a process tidies up after an import that was cut off. */
+    @Synchronized
+    private fun pack(context: Context): VoicePack =
+        pack ?: VoicePack(root(context)).also { it.settle(); pack = it }
+
+    /** Remembers a start of the voice that took the app down with it. */
+    @Synchronized
+    fun guard(context: Context): StartGuard =
+        guard ?: StartGuard(File(root(context), "voice-starting")).also { guard = it }
 
     fun status(context: Context): ModelStatus {
-        val dir = modelDir(context)
-        val model = File(dir, MODEL_FILE)
-        val tokens = File(dir, TOKENS_FILE)
-        val data = File(dir, DATA_DIR)
-        val voices = File(dir, ORIGINAL_VOICES_FILE)
-        val missing = buildList {
-            if (!model.exists()) add(MODEL_FILE)
-            if (!tokens.exists()) add(TOKENS_FILE)
-            if (!data.isDirectory) add("$DATA_DIR/")
-            if (!voices.exists() || voices.length() < BLOCK_BYTES) add(ORIGINAL_VOICES_FILE)
-        }
+        val voice = pack(context)
+        val missing = voice.missing()
         return ModelStatus(
             modelReady = missing.isEmpty(),
-            modelPath = model.absolutePath,
-            tokensPath = tokens.absolutePath,
-            dataDirPath = data.absolutePath,
+            modelPath = File(voice.live, VoicePack.MODEL).absolutePath,
+            tokensPath = File(voice.live, VoicePack.TOKENS).absolutePath,
+            dataDirPath = File(voice.live, VoicePack.DATA_DIR).absolutePath,
             missing = missing,
         )
+    }
+
+    /** The voice has started, so an install from before the import marker existed gets one now. */
+    fun confirmRuns(context: Context) {
+        runCatching { pack(context).adopt() }
     }
 
     /**
@@ -83,15 +85,15 @@ object VoiceModelProvisioner {
      * original voices.bin isn't present yet, or is smaller than one speaker's block (corrupt).
      */
     fun ensureVoicesFile(context: Context): VoicesResult? {
-        val dir = modelDir(context)
-        val original = File(dir, ORIGINAL_VOICES_FILE)
+        val dir = pack(context).live
+        val original = File(dir, VoicePack.VOICES)
         if (!original.exists()) return null
         val totalBytes = original.length()
         if (totalBytes < BLOCK_BYTES || totalBytes % BLOCK_BYTES != 0L) return null   // corrupt/partial
         val numSpeakers = (totalBytes / BLOCK_BYTES).toInt()
         val h2Sid = numSpeakers - 1
 
-        val patched = File(dir, PATCHED_VOICES_FILE)
+        val patched = File(dir, VoicePack.PATCHED_VOICES)
         return try {
             original.copyTo(patched, overwrite = true)
             val h2Bytes = context.applicationContext.assets.open(H2_ASSET).use { it.readBytes() }
@@ -107,31 +109,38 @@ object VoiceModelProvisioner {
     }
 
     /**
-     * Extract a sherpa Kokoro `*.tar.bz2` (as an [InputStream] from a picked/downloaded file) into
-     * the model dir, stripping the archive's leading directory so files land at a stable path.
-     * Returns true if the resulting dir satisfies [status].modelReady.
+     * Import a sherpa Kokoro `*.tar.bz2`, dropping the archive's leading directory so files land at a
+     * stable path. The present voice stays untouched until the new one is complete; an exception
+     * means it isn't, and its message says why.
      */
-    fun importModelTarBz2(context: Context, input: InputStream): Boolean {
-        val dir = modelDir(context).apply { mkdirs() }
-        TarArchiveInputStream(BZip2CompressorInputStream(input.buffered())).use { tar ->
-            var entry = tar.nextEntry
-            while (entry != null) {
-                val stripped = entry.name.substringAfter('/', entry.name)  // drop top-level dir
-                if (stripped.isNotEmpty()) {
-                    val target = File(dir, stripped)
-                    if (!target.canonicalPath.startsWith(dir.canonicalPath + File.separator)) {
-                        throw SecurityException("Zip-slip guard: ${entry.name}")  // path-traversal guard
+    fun importModelTarBz2(context: Context, input: InputStream) {
+        val intake = pack(context).Intake()
+        try {
+            BZip2CompressorInputStream(input.buffered(), true).use { unpacked ->
+                val tar = TarArchiveInputStream(unpacked)
+                var entry = tar.nextEntry
+                while (entry != null) {
+                    val path = entry.name.removePrefix("./").let { it.substringAfter('/', it) }
+                    if (path.isNotEmpty() && !entry.isDirectory && !entry.isSymbolicLink && !entry.isLink) {
+                        intake.take(path, entry.size, tar)
                     }
-                    if (entry.isDirectory) {
-                        target.mkdirs()
-                    } else {
-                        target.parentFile?.mkdirs()
-                        target.outputStream().use { tar.copyTo(it) }
-                    }
+                    entry = tar.nextEntry
                 }
-                entry = tar.nextEntry
+                // The archive's checksum stands at its very end, and only reading that far tests it.
+                val rest = ByteArray(8192)
+                while (unpacked.read(rest) >= 0) Unit
             }
+            intake.install()
+        } catch (t: Throwable) {
+            intake.discard()
+            throw t
         }
-        return status(context).modelReady
+    }
+
+    /** Terse, for the screen. */
+    fun reason(t: Throwable): String = when {
+        t.message.orEmpty().contains("ENOSPC") -> "STORAGE FULL"
+        t is IOException -> t.message?.uppercase()?.take(80) ?: "ARCHIVE UNREADABLE"
+        else -> t.javaClass.simpleName.uppercase()
     }
 }

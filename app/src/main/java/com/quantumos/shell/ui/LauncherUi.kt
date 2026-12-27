@@ -10,8 +10,6 @@ import android.graphics.RuntimeShader
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -20,6 +18,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import com.quantumos.appshell.engageFieldUnitDisplay
 import com.quantumos.appshell.hideSystemBars
 import androidx.compose.foundation.BorderStroke
@@ -94,7 +93,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.quantumos.shell.overlay.QuarkAssistantActivity
 import com.quantumos.shell.overlay.QuarkTriggerService
 import com.quantumos.appshell.ChannelStrip
@@ -109,6 +107,7 @@ import com.quantumos.appshell.SegmentedGauge
 import com.quantumos.appshell.TerminalConstraints
 import com.quantumos.appshell.crtOverlay
 import com.quantumos.appshell.crtShader
+import com.quantumos.core.BeaconStatus
 import com.quantumos.core.BootLifecycleState
 import com.quantumos.core.DeploymentRegions
 import com.quantumos.core.DockedModule
@@ -131,13 +130,16 @@ import com.quantumos.config.ConfigActivity
 import com.quantumos.files.FilesActivity
 import com.quantumos.nav.NavActivity
 import com.quantumos.optics.OpticsActivity
+import com.quantumos.quarkbrain.BrainReadyState
 import com.quantumos.radio.RadioActivity
 import com.quantumos.signal.SignalActivity
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import com.quantumos.appshell.GlyphLabel
 import com.quantumos.appshell.AppIcon
@@ -155,15 +157,6 @@ import androidx.compose.ui.graphics.ColorMatrix
 // Stealth dim target for this window. Hard-dim but not fully black — the Operator must still read
 // the panel. Saturation is untouched (we only lower brightness), per the M3 Stealth spec.
 private const val STEALTH_BRIGHTNESS = 0.04f
-
-// First back/any camera that advertises a flash unit — for Beacon's setTorchMode call.
-private fun firstFlashCameraId(cm: CameraManager?): String? {
-    cm ?: return null
-    return cm.cameraIdList.firstOrNull { id ->
-        cm.getCameraCharacteristics(id)
-            .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-    }
-}
 
 // ---------- installed-app entry (UI layer only; no PackageManager dep in core) ----------
 @Immutable
@@ -203,6 +196,19 @@ class QuantumViewModel : ViewModel() {
 
     fun boot(context: Context) = QuantumRuntime.boot(context)
 
+    // Counts presses of the Home button, so whatever covers HOME can step aside.
+    private val _homePresses = MutableStateFlow(0)
+    val homePresses: StateFlow<Int> = _homePresses.asStateFlow()
+
+    /** The Home button: the home screen, with nothing on top of it. No cue; it isn't a UI press. */
+    fun returnHome() {
+        stowVitalityPanel()
+        if (engine.masterState.value.currentNavigation != NavigationChannel.HOME) {
+            engine.transitionNavigation(NavigationChannel.HOME)
+        }
+        _homePresses.value++
+    }
+
     fun navigate(target: NavigationChannel) {
         engine.transitionNavigation(target)
         QuantumRuntime.playCue(SoundCue.UI_CLUNK)        // UI-select clunk on channel change
@@ -225,26 +231,35 @@ class QuantumViewModel : ViewModel() {
     // quick action and CONFIG's own control share one durable store, not two independent states.
     fun cyclePhosphor() = QuantumRuntime.cyclePhosphorHue()
     fun toggleStealth() = engine.toggleStealthMode()
-    fun toggleBeacon() = engine.toggleBeacon()
-    // Lock is cosmetic (Bible decision 56): lock plays the PLEASE STANDBY → DEVICE SECURED beat;
+    fun toggleBeacon() = engine.askBeacon()
+    // Lock is cosmetic (Bible decision 56): lock plays the PLEASE STANDBY → SCREEN COVERED beat;
     // unlock is via the lock-overlay tap. Both call the existing engine methods — nothing rebuilt.
     fun engageLock() = engine.executeCosmeticLockSequence()
     fun releaseLock() = engine.unlockDeviceProfile()
 
-    fun loadApps(pm: PackageManager) {
+    private var packagesSeen = 0
+
+    /** Reads the app list again, but only when Android says that some package has changed. */
+    fun refreshApps(pm: PackageManager) {
         viewModelScope.launch {
-            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            @Suppress("DEPRECATION")
-            val resolved = pm.queryIntentActivities(intent, 0)
-            _installedApps.value = resolved
-                .map { ri ->
-                    AppInfo(
-                        label = ri.loadLabel(pm).toString(),
-                        packageName = ri.activityInfo.packageName,
-                        activityName = ri.activityInfo.name
-                    )
-                }
-                .sortedBy { it.label.lowercase() }
+            val found = withContext(Dispatchers.Default) {
+                val changed = pm.getChangedPackages(packagesSeen)
+                if (changed == null && _installedApps.value.isNotEmpty()) return@withContext null
+                if (changed != null) packagesSeen = changed.sequenceNumber
+                val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                @Suppress("DEPRECATION")
+                val resolved = pm.queryIntentActivities(intent, 0)
+                resolved
+                    .map { ri ->
+                        AppInfo(
+                            label = ri.loadLabel(pm).toString(),
+                            packageName = ri.activityInfo.packageName,
+                            activityName = ri.activityInfo.name
+                        )
+                    }
+                    .sortedBy { it.label.lowercase() }
+            }
+            if (found != null) _installedApps.value = found
         }
     }
 
@@ -254,6 +269,8 @@ class QuantumViewModel : ViewModel() {
 
 // ---------- Activity ----------
 class LauncherActivity : ComponentActivity() {
+    private val vm: QuantumViewModel by viewModels()
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         // A transient reveal, a fold/unfold or coming back from another app all leave
@@ -264,14 +281,17 @@ class LauncherActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         engageFieldUnitDisplay()
+        // singleTask: with this screen already open, Android hands a Home press in here instead of
+        // starting a second one. A rebuilt screen keeps its channel; a fresh one starts on HOME, also
+        // in a process that still stands on APPS or LOG.
+        addOnNewIntentListener { vm.returnHome() }
+        if (savedInstanceState == null) vm.returnHome()
         setContent {
-            val vm: QuantumViewModel = viewModel()
             val context = LocalContext.current
             val state by vm.engine.masterState.collectAsState()
             LaunchedEffect(Unit) {
                 vm.boot(context)                  // loads persisted settings, then cold boot
                 vm.startTelemetry(context)        // M2: real battery/uptime/connectivity poll
-                vm.loadApps(context.packageManager)
             }
 
             // M3 Stealth — hard-dim THIS window only via screenBrightness (no WRITE_SETTINGS, no
@@ -281,23 +301,6 @@ class LauncherActivity : ComponentActivity() {
                 window.attributes = window.attributes.apply {
                     screenBrightness = if (state.environment.isStealthMode) STEALTH_BRIGHTNESS
                     else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                }
-            }
-
-            // M3 Beacon — real torch via CameraManager.setTorchMode (no camera permission needed for
-            // this call, build spec §5). Wrapped in runCatching: foldables can momentarily lose the
-            // flash camera across a fold/unfold; we fail dark rather than crash. onDispose kills the
-            // torch so it never strands on when the launcher leaves the screen.
-            val cameraManager = remember {
-                context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-            }
-            DisposableEffect(state.environment.isBeaconActive, cameraManager) {
-                val flashId = runCatching { firstFlashCameraId(cameraManager) }.getOrNull()
-                if (flashId != null) {
-                    runCatching { cameraManager?.setTorchMode(flashId, state.environment.isBeaconActive) }
-                }
-                onDispose {
-                    if (flashId != null) runCatching { cameraManager?.setTorchMode(flashId, false) }
                 }
             }
 
@@ -316,6 +319,7 @@ class LauncherActivity : ComponentActivity() {
                     if (event == Lifecycle.Event.ON_RESUME) {
                         canOverlay = Settings.canDrawOverlays(context)
                         QuantumRuntime.resyncPersistedSettings()
+                        vm.refreshApps(context.packageManager)
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
@@ -366,7 +370,7 @@ fun QuantumAppShell(
     val font = Fonts.ChakraPetch    // M6 Step 1: real bundled face, replacing the Monospace placeholder
 
     // Track whether cold boot has completed at least once, so the Lock overlay's
-    // PLEASE STANDBY → DEVICE SECURED beat shows only for a real lock, never during boot
+    // PLEASE STANDBY → SCREEN COVERED beat shows only for a real lock, never during boot
     // (which transits PLEASE_STANDBY on its way to ACTIVE).
     var hasBooted by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.bootLifecycle) {
@@ -460,7 +464,7 @@ private fun BootSplash(
         BootLifecycleState.STEP_CORE to "CORE",
         BootLifecycleState.STEP_PHOSPHOR_DRIVER to "PHOSPHOR DRIVER",
         BootLifecycleState.STEP_SENSOR_ARRAY to "SENSOR ARRAY",
-        BootLifecycleState.STEP_BIOMETRICS to "BIOMETRICS",
+        BootLifecycleState.STEP_BIOMETRICS to "BIOMETRICS // NOT CHECKED",
         BootLifecycleState.STEP_QUARK to "QUARK"
     )
 
@@ -513,6 +517,7 @@ private fun BootSplash(
                 val done = lc.ordinal > stageState.ordinal
                 val active = lc.ordinal == stageState.ordinal
                 val marker = when {
+                    done && stageState == BootLifecycleState.STEP_BIOMETRICS -> "[ -- ]"
                     done -> "[ OK ]"
                     active -> "[ >> ]"
                     else -> "[ .. ]"
@@ -610,11 +615,14 @@ private fun HomeChannelBody(
     val conn by vm.connectivity.collectAsState()
     val context = LocalContext.current
     var offlineInstrument by remember { mutableStateOf<InstrumentSpec?>(null) }
+    val homePresses by vm.homePresses.collectAsState()
+    LaunchedEffect(homePresses) { offlineInstrument = null }
 
     // App Shell Integration (Phase 3): CAM/MAPS hand-off is a stepped PLEASE STANDBY beat (never an
     // instant cut — "loading = a PLEASE STANDBY card," motion is mechanical not silky) followed by
-    // starting the docked Activity in this same task (no NEW_TASK/CLEAR_TOP), so back naturally
-    // returns to this still-live HOME screen.
+    // the docked Activity. Each tool lives in a task of its own (taskAffinity in the manifest):
+    // NEW_TASK opens it, or brings it forward just as it was left. Back still lands here, and Home
+    // comes back here without closing the tool, so a recording, the radio or a draft goes on.
     var dockingModule by remember { mutableStateOf<DockedModule?>(null) }
     LaunchedEffect(dockingModule) {
         val module = dockingModule ?: return@LaunchedEffect
@@ -629,7 +637,7 @@ private fun HomeChannelBody(
             DockedModule.SIGNAL -> SignalActivity::class.java
             DockedModule.CONFIG -> ConfigActivity::class.java
         }
-        context.startActivity(Intent(context, target))
+        context.startActivity(Intent(context, target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         dockingModule = null
     }
 
@@ -644,8 +652,9 @@ private fun HomeChannelBody(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("FIELD OPS", color = dimColor, fontFamily = font, fontSize = 11.sp)
                 Spacer(Modifier.weight(1f))
-                if (state.environment.isBeaconActive) {
-                    BeaconFlag(font = font)
+                val beacon = state.environment.beacon
+                if (beacon == BeaconStatus.ON || beacon == BeaconStatus.TAKEN || beacon == BeaconStatus.FAULT) {
+                    BeaconFlag(status = beacon, font = font)
                     Spacer(Modifier.width(12.dp))
                 }
                 AtomMark(open = panelOpen, color = color, dimColor = dimColor, font = font) {
@@ -708,7 +717,9 @@ private fun HomeChannelBody(
                 // Stow the shade first, so returning from QUARK lands on a clean HOME rather than
                 // on a panel the Operator left open a screen ago.
                 vm.stowVitalityPanel()
-                context.startActivity(Intent(context, QuarkAssistantActivity::class.java))
+                context.startActivity(
+                    Intent(context, QuarkAssistantActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
             }
         )
 
@@ -1014,17 +1025,18 @@ private fun AtomMark(open: Boolean, color: Color, dimColor: Color, font: FontFam
     }
 }
 
-// Blinking warn-red field flag — shown on Home while Beacon is active. Stepped blink, runs ONLY
-// while mounted (i.e. only while Beacon is on) so there's no idle redraw at rest.
+// Warn-red field flag. It blinks only while the lamp is confirmed lit; a BEACON that was asked for and
+// isn't lit stands still and says why. Off the screen when dark, so there's no idle redraw at rest.
 @Composable
-private fun BeaconFlag(font: FontFamily) {
+private fun BeaconFlag(status: BeaconStatus, font: FontFamily) {
     var on by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
-        while (true) { delay(450); on = !on }
+    LaunchedEffect(status) {
+        on = true
+        while (status == BeaconStatus.ON) { delay(450); on = !on }
     }
     GlyphLabel(
         glyph = Glyph.Beacon,
-        text = "BEACON",
+        text = if (status == BeaconStatus.ON) "BEACON" else status.short,
         tint = if (on) Phosphor.Warn else Color.Transparent,
         font = font,
         fontSize = 12.sp,
@@ -1202,8 +1214,9 @@ private fun VitalityPanel(
                     modifier = Modifier.weight(1f),
                     glyph = Glyph.Beacon,
                     title = "BEACON",
-                    status = if (environment.isBeaconActive) "ACTIVE" else "DARK",
+                    status = environment.beacon.readout,
                     active = environment.isBeaconActive,
+                    warn = environment.beacon.isTrouble,
                     color = color, dimColor = dimColor, font = font, onClick = onBeacon
                 )
                 ActionCell(
@@ -1290,9 +1303,11 @@ private fun ActionCell(
     color: Color,
     dimColor: Color,
     font: FontFamily,
+    warn: Boolean = false,
     onClick: () -> Unit
 ) {
     val edge = if (active) color else dimColor
+    val statusTint = if (warn) Phosphor.Warn else edge
     Column(
         modifier
             .clickable { QuantumRuntime.playCue(SoundCue.UI_CLUNK); onClick() }
@@ -1308,16 +1323,17 @@ private fun ActionCell(
         // "[●]" / "[ ]" -- the bracket pair is the house state affordance and stays as text;
         // only the fill mark inside it becomes drawn, so an unlit cell keeps its exact spacing.
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("[", color = if (active) color else dimColor, fontFamily = font, fontSize = 10.sp)
+            Text("[", color = statusTint, fontFamily = font, fontSize = 10.sp)
             Box(Modifier.size(7.dp), contentAlignment = Alignment.Center) {
                 if (active) QuantumIcon(Glyph.Dot, color, size = 7.dp)
             }
-            Text("] $status", color = if (active) color else dimColor, fontFamily = font, fontSize = 10.sp)
+            Text("] $status", color = statusTint, fontFamily = font, fontSize = 10.sp)
         }
     }
 }
 
-// Cosmetic Lock overlay — plays the existing PLEASE STANDBY → DEVICE SECURED beat; tap to unlock.
+// Cosmetic Lock overlay — PLEASE STANDBY → SCREEN COVERED; tap to uncover. It says plainly that the
+// phone itself isn't locked.
 // Does NOT use Device Admin / real lockNow() (Bible decision 56).
 @Composable
 private fun LockOverlay(
@@ -1338,14 +1354,14 @@ private fun LockOverlay(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (secured) {
                 GlyphLabel(
-                    Glyph.Lock, "DEVICE SECURED", color, font,
+                    Glyph.Lock, "SCREEN COVERED", color, font,
                     fontSize = 18.sp, iconSize = 16.dp, fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.height(12.dp))
-                Text("TAP TO UNSEAL, OPERATOR", color = dimColor, fontFamily = font, fontSize = 12.sp)
+                Text("PHONE NOT LOCKED // TAP TO UNCOVER, OPERATOR", color = dimColor, fontFamily = font, fontSize = 12.sp)
             } else {
                 // The universal loading beat — reused, never a generic spinner.
-                PleaseStandbyCard(subline = "SEALING PERIMETER…", color = color, dimColor = dimColor, font = font)
+                PleaseStandbyCard(subline = "COVERING SCREEN…", color = color, dimColor = dimColor, font = font)
             }
         }
     }
@@ -1403,6 +1419,7 @@ private fun AppsChannelScreen(
 ) {
     val apps by vm.installedApps.collectAsState()
     val context = LocalContext.current
+    var notOpened by remember { mutableStateOf<String?>(null) }
 
     if (apps.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1449,11 +1466,36 @@ private fun AppsChannelScreen(
             dimColor = dimColor,
             font = font,
             onLaunch = { app ->
-                context.packageManager.getLaunchIntentForPackage(app.packageName)
-                    ?.let { context.startActivity(it) }
+                // The exact entry: some apps have more than one icon, each with its own screen.
+                val opened = runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_MAIN)
+                            .addCategory(Intent.CATEGORY_LAUNCHER)
+                            .setClassName(app.packageName, app.activityName)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                    )
+                }.isSuccess
+                notOpened = if (opened) null else app.label
+                if (!opened) {
+                    vm.signalInstrumentOffline()
+                    vm.refreshApps(context.packageManager)
+                }
             },
             modifier = Modifier.weight(1f).fillMaxWidth()
         )
+
+        notOpened?.let {
+            Text(
+                text = "NOT OPENED: ${it.uppercase()}",
+                color = Phosphor.Warn,
+                fontFamily = font,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                textAlign = TextAlign.Center
+            )
+        }
 
         // ---- page ordinal readout (terse status microcopy) ----
         Text(
@@ -1718,13 +1760,56 @@ private fun StatusChannelScreen(
          */
         val killSwitch by QuantumRuntime.killSwitchActive.collectAsState()
         val voiceOn by QuantumRuntime.voiceEnabled.collectAsState()
+        val voice by QuantumRuntime.voiceDiagnostic.collectAsState()
+        val brain = QuantumRuntime.onDeviceBrain()
+        val brainState by brain.state.collectAsState()
+        val installed by brain.installed.collectAsState()
+        val activeModel by brain.activeModel.collectAsState()
         Spacer(Modifier.height(4.dp))
+        val mind = when (brainState) {
+            is BrainReadyState.Loaded -> "ON-DEVICE MODEL LOADED"
+            is BrainReadyState.Loading -> "MODEL LOADING"
+            is BrainReadyState.Transferring -> "MODEL TRANSFERRING"
+            is BrainReadyState.Held -> "BRAIN HELD"
+            is BrainReadyState.Err -> "MODEL FAULT"
+            is BrainReadyState.Idle, is BrainReadyState.Present ->
+                if (activeModel.id in installed) "MODEL INSTALLED, NOT LOADED" else "NO MODEL INSTALLED"
+        }
+        val mindDown = brainState is BrainReadyState.Held || brainState is BrainReadyState.Err
         ReadoutRow(
             "QUARK",
-            if (killSwitch) "BANKED LIBRARY" else "ON-DEVICE MODEL",
-            if (killSwitch) dimColor else color, dimColor, font,
+            if (killSwitch) "BANKED LIBRARY" else mind,
+            when {
+                killSwitch -> dimColor
+                mindDown -> Phosphor.Warn
+                brainState is BrainReadyState.Loaded -> color
+                else -> dimColor
+            },
+            dimColor, font,
         )
-        ReadoutRow("VOICE", if (voiceOn) "ENABLED" else "MUTED", if (voiceOn) color else dimColor, dimColor, font)
+        val voiceDown = voice.contains("DOWN") || voice.contains("HELD")
+        ReadoutRow(
+            "VOICE",
+            if (voiceOn) voice else "MUTED",
+            when {
+                !voiceOn -> dimColor
+                voiceDown -> Phosphor.Warn
+                else -> color
+            },
+            dimColor, font,
+        )
+        val environment = state.environment
+        ReadoutRow(
+            "BEACON",
+            environment.beacon.readout +
+                if (environment.beacon == BeaconStatus.FAULT) " // ${environment.beaconFault}" else "",
+            when {
+                environment.beacon.isTrouble -> Phosphor.Warn
+                environment.isBeaconActive -> color
+                else -> dimColor
+            },
+            dimColor, font,
+        )
 
         // CONFIG's Boot Pace / Deployment Region rows used to live inline here (M6). SIGNAL + CONFIG
         // Task Brief §3 makes CONFIG a real docked module and the single settings home — this inline

@@ -39,9 +39,13 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.QuantumOS">
 
+        <!-- singleTask: a Home press clears whatever this screen opened on top of itself and arrives
+             in onNewIntent. With the default mode Android only brings the old task forward, tool on
+             top and all. -->
         <activity
             android:name="com.quantumos.shell.ui.LauncherActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:enableOnBackInvokedCallback="true">
 
             <!-- Original tappable-app entry point (keep) -->
@@ -72,14 +76,62 @@
         </service>
 
         <!-- M5: the real QUARK Assistant View the floating trigger taps through to. Full-screen,
-             excluded from recents (it's a momentary overlay, not a task), single-top so repeated
-             taps don't stack copies. Shares the launcher's engine via QuantumRuntime. -->
+             excluded from recents (it's a momentary overlay), one copy only. A task of its own, so
+             that STOW returns to whatever was in front, tool or other app, and a Home press doesn't
+             close it. Shares the launcher's engine via QuantumRuntime. -->
         <activity
             android:name="com.quantumos.shell.overlay.QuarkAssistantActivity"
             android:exported="false"
             android:theme="@style/Theme.QuantumOS"
             android:enableOnBackInvokedCallback="true"
             android:excludeFromRecents="true"
-            android:launchMode="singleTop" />
+            android:taskAffinity="com.quantumos.quark"
+            android:launchMode="singleTask" />
+
+        <!-- The docked tools, declared in their own modules; these lines only add to that. Each lives
+             in a task of its own, so that Home can show the home screen without closing it: closing
+             would end playback, the radio and a scan. launchMode stays the default, because then a
+             tile brings the tool back exactly as it was, an open file picker included. Recents shows
+             the open tools by name and drops them once they're closed. -->
+        <activity
+            android:name="com.quantumos.comms.CommsActivity"
+            android:label="COMMS"
+            android:taskAffinity="com.quantumos.tool.comms"
+            android:autoRemoveFromRecents="true" />
+        <activity
+            android:name="com.quantumos.files.FilesActivity"
+            android:label="FILES"
+            android:taskAffinity="com.quantumos.tool.files"
+            android:autoRemoveFromRecents="true" />
+        <activity
+            android:name="com.quantumos.audio.AudioActivity"
+            android:label="AUDIO"
+            android:taskAffinity="com.quantumos.tool.audio"
+            android:autoRemoveFromRecents="true" />
+        <activity
+            android:name="com.quantumos.optics.OpticsActivity"
+            android:label="CAM"
+            android:taskAffinity="com.quantumos.tool.cam"
+            android:autoRemoveFromRecents="true" />
+        <activity
+            android:name="com.quantumos.nav.NavActivity"
+            android:label="MAPS"
+            android:taskAffinity="com.quantumos.tool.maps"
+            android:autoRemoveFromRecents="true" />
+        <activity
+            android:name="com.quantumos.radio.RadioActivity"
+            android:label="RADIO"
+            android:taskAffinity="com.quantumos.tool.radio"
+            android:autoRemoveFromRecents="true" />
+        <activity
+            android:name="com.quantumos.signal.SignalActivity"
+            android:label="SIGNAL"
+            android:taskAffinity="com.quantumos.tool.signal"
+            android:autoRemoveFromRecents="true" />
+        <activity
+            android:name="com.quantumos.config.ConfigActivity"
+            android:label="CONFIG"
+            android:taskAffinity="com.quantumos.tool.config"
+            android:autoRemoveFromRecents="true" />
     </application>
 </manifest>
