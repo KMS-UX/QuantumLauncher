@@ -1,16 +1,21 @@
 package com.quantumos.radio.stream
 
 import android.content.Context
-import com.quantumos.core.AlertCoverage
+import com.quantumos.core.AlertTarget
+import com.quantumos.core.FeedOutcome
+import com.quantumos.core.HkoFeed
+import com.quantumos.core.JmaFeed
 import com.quantumos.core.RadioBand
 import com.quantumos.core.RadioStation
-import com.quantumos.core.WxAlert
-import com.quantumos.core.JmaWarningCodes
+import com.quantumos.core.WxAreaReport
+import com.quantumos.core.WxPlan
 import com.quantumos.core.WxReading
 import com.quantumos.core.WxRegions
-import com.quantumos.core.WxRegion
 import com.quantumos.core.WxState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -160,141 +165,52 @@ class PinnedStations(context: Context) {
 object WeatherClient {
 
     /**
-     * Fetch the forecast for a position, and the region's alerts if a source exists.
+     * Fetch the forecast for a plan, and the warnings of every area it names.
      *
-     * The two halves fail INDEPENDENTLY on purpose: a forecast that arrives while the alert feed is
-     * down is still worth showing, and the alert panel says separately that it could not be reached.
-     * Collapsing both into one failure would throw away the half that worked.
-     */
-    /**
-     * @param regionOverride forces the alert region instead of deriving it from the position.
+     * They fail INDEPENDENTLY on purpose: a forecast that arrives while a warning feed is down is still
+     * worth showing, and each feed says separately that it could not be reached or read. What to ask
+     * for is decided in :core ([com.quantumos.core.WxPlanner]), and so is what the answers mean.
      *
-     * Exists because the Japanese feed CANNOT BE TESTED FROM WHERE THIS IS BUILT. The region comes
-     * from the GPS fix, so JMA support shipped from Hong Kong would be verifiable only by
-     * travelling. The override is a diagnostic, and the panel marks the region as FORCED so an
-     * override left on can never be mistaken for a detected one -- a forced region showing the wrong
-     * city's typhoon warnings is exactly the failure this subsystem exists to prevent.
+     * The requests run side by side, so that two areas near a border take no longer than one.
      */
-    suspend fun load(
-        latitude: Double,
-        longitude: Double,
-        regionOverride: WxRegion? = null,
-    ): WxState {
-        val region = regionOverride ?: WxRegions.classify(latitude, longitude)
-
-        // An overridden region gets its source by region rather than by position, because the
-        // position is by definition somewhere else. Japan is the one region that needs a position to
-        // build an endpoint, so a forced JAPAN uses Tokyo -- stated in the note, never implied.
-        val source = if (regionOverride == null) {
-            WxRegions.alertSourceAt(latitude, longitude)
-        } else {
-            // A forced region is resolved from that region's own reference position, not from where
-            // the unit is standing -- "pretend I am there" is the whole point of the control. Japan
-            // is the region that needs a position at all; the rest ignore it.
-            val ref = WxRegions.referencePosition(regionOverride)
-            val base =
-                if (ref != null) WxRegions.alertSourceAt(ref.first, ref.second)
-                else WxRegions.alertSource(regionOverride)
-            base.copy(note = base.note + " · FORCED")
+    suspend fun load(plan: WxPlan): WxState = coroutineScope {
+        val latitude = plan.latitude
+        val longitude = plan.longitude
+        val forecast = async {
+            if (latitude == null || longitude == null) null
+            else fetch(WxRegions.forecastEndpoint(latitude, longitude))
+                ?.let { runCatching { parseForecast(it) }.getOrNull() }
         }
+        val reports = plan.source.targets.map { target -> async { report(target) } }.awaitAll()
+        val reading = forecast.await()
 
-        val forecastBody = fetch(WxRegions.forecastEndpoint(latitude, longitude))
-        val reading = forecastBody?.let { runCatching { parseForecast(it) }.getOrNull() }
-
-        var alerts = emptyList<WxAlert>()
-        var error: String? = null
-        var alertsChecked = false
-
-        if (reading == null) error = "NO FORECAST — LINK UNAVAILABLE"
-
-        // BEST_EFFORT is fetched now too, not just OFFICIAL. Japan's feed is real but undocumented,
-        // and the coverage flag is what stops its silence being read as "no warnings in force" --
-        // `alertsAreAuthoritative` keys off OFFICIAL. Refusing to fetch it as well would have been
-        // belt-and-braces at the cost of the whole feature.
-        val endpoint = source.endpoint
-        if (source.coverage != AlertCoverage.NONE && endpoint != null) {
-            val alertBody = fetch(endpoint)
-            if (alertBody == null) {
-                // Reported separately, and NOT as an empty alert list -- "cannot see" must never
-                // render the same as "nothing in force".
-                error = listOfNotNull(error, "ALERT FEED UNREACHABLE").joinToString(" · ")
-            } else {
-                alerts = runCatching {
-                    val parsed =
-                        if (region == WxRegion.JAPAN) parseJmaWarnings(alertBody)
-                        else parseHkoWarnings(alertBody)
-                    // Set only on a SUCCESSFUL parse. A feed that answered with something we could
-                    // not read has not been checked, whatever the HTTP status said.
-                    alertsChecked = true
-                    parsed
-                }.getOrElse {
-                    // A parse failure is NOT an empty alert list. An undocumented feed changing
-                    // shape is the single most likely way this breaks, and it would otherwise render
-                    // as a clean "no warnings in force".
-                    error = listOfNotNull(error, "ALERT FEED UNREADABLE").joinToString(" · ")
-                    emptyList()
-                }
-            }
-        }
-
-        return WxState(
-            region = region,
+        WxState(
+            region = plan.region,
             reading = reading,
-            alerts = alerts,
-            alertSource = source,
-            error = error,
+            forecastError = when {
+                reading != null -> null
+                latitude == null || longitude == null -> "NO POSITION FIX — NO FORECAST"
+                else -> "NO FORECAST — LINK UNAVAILABLE"
+            },
+            alertSource = plan.source,
+            reports = reports,
             loading = false,
-            alertsChecked = alertsChecked,
-            regionForced = regionOverride != null,
+            regionForced = plan.forced,
+            readAtMs = System.currentTimeMillis(),
+            positionAtMs = plan.positionAtMs,
         )
     }
 
-    /*
-     * JMA's warning JSON, which nobody documents.
-     *
-     * Shape: `areaTypes[]` -> `areas[]` -> `warnings[]`, each warning carrying a `code` and a
-     * `status`. The first areaType is the prefecture-wide roll-up and the later ones subdivide it,
-     * so reading them all would list the same warning once per municipality -- only the first is
-     * used, and the rest are deliberately ignored rather than merged.
-     *
-     * `status` is Japanese text. A warning being LIFTED carries 解除 (kaijo, "cancelled"), and those
-     * are dropped for the same reason the Hong Kong parser drops actionCode CANCEL: listing a
-     * cancelled warning as though it were in force is worse than listing nothing.
-     *
-     * Deduplicated by code. Warnings repeat across sub-areas even within one areaType, and a list
-     * showing HEAVY RAIN WARNING five times reads as five separate events.
-     */
-    private fun parseJmaWarnings(body: String): List<WxAlert> {
-        val root = JSONObject(body)
-        val issued = root.optString("reportDatetime")
-        val areaTypes = root.optJSONArray("areaTypes") ?: return emptyList()
-        val first = areaTypes.optJSONObject(0) ?: return emptyList()
-        val areas = first.optJSONArray("areas") ?: return emptyList()
-
-        val seen = linkedMapOf<String, WxAlert>()
-        for (i in 0 until areas.length()) {
-            val warnings = areas.optJSONObject(i)?.optJSONArray("warnings") ?: continue
-            for (j in 0 until warnings.length()) {
-                val w = warnings.optJSONObject(j) ?: continue
-                val status = w.optString("status")
-                if (status.contains("解除") || status.contains("なし")) continue
-                val code = w.optString("code").ifBlank { continue }
-                seen.getOrPut(code) {
-                    WxAlert(
-                        name = JmaWarningCodes.describe(code),
-                        level = when {
-                            JmaWarningCodes.isEmergency(code) -> "EMERGENCY"
-                            JmaWarningCodes.isAdvisory(code) -> "ADVISORY"
-                            else -> "WARNING"
-                        },
-                        issuedAt = issued,
-                    )
-                }
-            }
-        }
-        // Emergencies first, then warnings, then advisories -- the Operator reads the top of a list.
-        val rank = mapOf("EMERGENCY" to 0, "WARNING" to 1, "ADVISORY" to 2)
-        return seen.values.sortedBy { rank[it.level] ?: 3 }
+    private suspend fun report(target: AlertTarget): WxAreaReport {
+        val body = fetch(target.endpoint)
+            ?: return WxAreaReport(target.label, FeedOutcome.UNREACHABLE)
+        val office = target.office
+        // A parse failure is NOT an empty alert list. A feed changing shape is the single most likely
+        // way this breaks, and it would otherwise render as a clean "no warnings".
+        val reading = runCatching {
+            if (office != null) JmaFeed.read(body, office, target.towns) else HkoFeed.read(body)
+        }.getOrNull() ?: return WxAreaReport(target.label, FeedOutcome.UNREADABLE)
+        return WxAreaReport(target.label, FeedOutcome.READ, reading)
     }
 
     private fun parseForecast(body: String): WxReading? {
@@ -309,28 +225,5 @@ object WeatherClient {
             windDirectionDeg = cur.optInt("wind_direction_10m"),
             conditionCode = cur.optInt("weather_code", -1),
         )
-    }
-
-    /*
-     * The Hong Kong Observatory warning summary is an object keyed by warning code, each entry
-     * carrying a name and an action. Entries whose action is CANCEL are warnings being LIFTED and
-     * are dropped -- listing them would show a cancelled typhoon signal as though it were in force.
-     */
-    private fun parseHkoWarnings(body: String): List<WxAlert> {
-        val root = JSONObject(body)
-        val out = mutableListOf<WxAlert>()
-        for (key in root.keys()) {
-            val o = root.optJSONObject(key) ?: continue
-            val action = o.optString("actionCode").uppercase()
-            if (action == "CANCEL") continue
-            val name = o.optString("name").ifBlank { key }
-            val code = o.optString("code")
-            out += WxAlert(
-                name = name.uppercase(),
-                level = code.ifBlank { action }.uppercase(),
-                issuedAt = o.optString("updateTime"),
-            )
-        }
-        return out
     }
 }

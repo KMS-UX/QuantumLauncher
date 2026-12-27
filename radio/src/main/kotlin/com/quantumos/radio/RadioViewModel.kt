@@ -20,12 +20,14 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import androidx.core.content.ContextCompat
+import com.quantumos.core.WxFix
+import com.quantumos.core.WxPlanner
 import com.quantumos.core.WxState
-import com.quantumos.core.WxRegions
 import com.quantumos.radio.stream.PinnedStations
 import com.quantumos.radio.stream.RadioDirectory
 import com.quantumos.radio.stream.WeatherClient
 import com.quantumos.appshell.SettingsStore
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /*
@@ -168,50 +170,53 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private val _wx = MutableStateFlow(WxState())
     val wx: StateFlow<WxState> = _wx.asStateFlow()
 
+    /** The JMA office the Operator set by hand, or null to take the area from the position. */
+    private val _wxArea = MutableStateFlow(SettingsStore.loadWxArea(app))
+    val wxArea: StateFlow<String?> = _wxArea.asStateFlow()
+
+    private var wxJob: Job? = null
+
     /*
      * Real weather for the Operator's real position, replacing the invented `WX-1 ATMO-ALERT`
      * readings.
      *
      * Uses LAST-KNOWN position rather than starting a fresh fix: RADIO is not a navigation module
-     * and should not hold the GPS awake, and a weather reading does not need metre accuracy. If no
-     * fix exists the band says so instead of quietly showing weather for nowhere.
+     * and should not hold the GPS awake, and a weather reading does not need metre accuracy. The
+     * position's age and accuracy go along with it: the panel shows the one, and the other decides
+     * whether the unit may be on either side of a border.
+     *
+     * With no fix, a region forced in CONFIG or an area set by hand still says where to look. With
+     * none of the three the band says so instead of quietly showing weather for nowhere.
      */
     fun refreshWx() {
-        if (_wx.value.loading) return
-        viewModelScope.launch {
-            _wx.value = _wx.value.copy(loading = true, error = null)
-
-            /*
-             * THE OVERRIDE IS READ FIRST, AND THAT IS A FIX.
-             *
-             * On its first hardware outing this method took the position BEFORE reading the
-             * override and returned early when there was no fix -- so forcing a region did nothing
-             * at all, which is precisely the job the override was built for. The Director set
-             * ALERT REGION to JAPAN, saw it read back correctly in CONFIG, and still got nothing in
-             * WX, because the fetch never ran.
-             *
-             * A forced region does not need to know where the unit is: it has been told. It falls
-             * back to the region's reference position when there is no fix, and still prefers the
-             * real one when there is, so a forced region while standing in that region reads the
-             * Operator's actual prefecture rather than the capital.
-             */
-            val override = SettingsStore.loadWxRegionOverride(getApplication())
-            val fix = lastKnownPosition()
-            val pos = fix
-                ?: override?.let { WxRegions.referencePosition(it) }
-                ?: run {
-                    _wx.value = WxState(
-                        error = "NO POSITION FIX — OPEN MAPS ONCE TO ACQUIRE ONE, " +
-                            "OR FORCE A REGION IN CONFIG",
-                    )
-                    return@launch
-                }
-
-            _wx.value = WeatherClient.load(pos.first, pos.second, regionOverride = override)
+        // A newer request replaces the one under way, which may be for an area just changed.
+        wxJob?.cancel()
+        wxJob = viewModelScope.launch {
+            _wx.value = _wx.value.copy(loading = true)
+            val plan = WxPlanner.plan(
+                fix = lastKnownPosition(),
+                forced = SettingsStore.loadWxRegionOverride(getApplication()),
+                handSet = _wxArea.value,
+            )
+            _wx.value = if (plan == null) {
+                WxState(
+                    forecastError = "NO POSITION FIX \u2014 OPEN MAPS ONCE TO ACQUIRE ONE, " +
+                        "SET A JAPANESE AREA BELOW, OR FORCE A REGION IN CONFIG",
+                )
+            } else {
+                WeatherClient.load(plan)
+            }
         }
     }
 
-    private fun lastKnownPosition(): Pair<Double, Double>? {
+    /** Set the warning area by hand, or hand it back to the position with null, and read again. */
+    fun setWxArea(code: String?) {
+        SettingsStore.saveWxArea(getApplication(), code)
+        _wxArea.value = code
+        refreshWx()
+    }
+
+    private fun lastKnownPosition(): WxFix? {
         val ctx = getApplication<Application>().applicationContext
         val granted = ContextCompat.checkSelfPermission(
             ctx, android.Manifest.permission.ACCESS_COARSE_LOCATION
@@ -222,7 +227,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             lm.getProviders(true)
                 .mapNotNull { lm.getLastKnownLocation(it) }
                 .maxByOrNull { it.time }
-                ?.let { it.latitude to it.longitude }
+                ?.let {
+                    WxFix(
+                        latitude = it.latitude,
+                        longitude = it.longitude,
+                        atMs = it.time,
+                        accuracyKm = if (it.hasAccuracy()) it.accuracy / 1000.0 else 0.0,
+                    )
+                }
         }.getOrNull()
     }
 

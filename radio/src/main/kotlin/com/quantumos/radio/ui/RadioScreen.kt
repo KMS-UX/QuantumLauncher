@@ -185,15 +185,13 @@ fun RadioScreen(
                         }
                     }
 
-                    // Right Column: Presets
-                    Column(modifier = Modifier.weight(0.9f)) {
-                        PresetListColumn(
-                            band = currentBand,
-                            currentFreq = frequency,
-                            viewModel = viewModel,
-                            color = themeColor,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                    // Right Column: the same stations, weather and directory as the narrow layout.
+                    Column(
+                        modifier = Modifier
+                            .weight(0.9f)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        ReceiverSections(viewModel, currentBand, frequency, themeColor)
                     }
                 }
             } else {
@@ -233,54 +231,7 @@ fun RadioScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    PresetListColumn(
-                        band = currentBand,
-                        currentFreq = frequency,
-                        viewModel = viewModel,
-                        color = themeColor,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 240.dp)
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    /*
-                     * WX is shown on its own band only. The atmospheric readout is a different kind
-                     * of thing from a transmitter and putting it above the presets on every band
-                     * would push the dial's actual content down for no reason.
-                     */
-                    if (currentBand == RadioBand.WX) {
-                        val wx by viewModel.wx.collectAsStateWithLifecycle()
-                        WxSection(
-                            wx = wx,
-                            bright = themeColor,
-                            dim = themeColor.copy(alpha = 0.6f),
-                            onRefresh = { viewModel.refreshWx() },
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                    }
-
-                    val query by viewModel.searchQuery.collectAsStateWithLifecycle()
-                    val results by viewModel.searchResults.collectAsStateWithLifecycle()
-                    val searching by viewModel.searching.collectAsStateWithLifecycle()
-                    val searchNote by viewModel.searchNote.collectAsStateWithLifecycle()
-                    DirectorySection(
-                        query = query,
-                        results = results,
-                        searching = searching,
-                        note = searchNote,
-                        isPinned = { viewModel.isPinned(it) },
-                        bright = themeColor,
-                        dim = themeColor.copy(alpha = 0.6f),
-                        onQueryChange = { viewModel.updateSearch(it) },
-                        onSearch = { viewModel.runSearch() },
-                        onTune = { viewModel.tuneTo(it) },
-                        onPin = { viewModel.pin(it) },
-                        onUnpin = { viewModel.unpin(it) },
-                    )
-
-                    Spacer(modifier = Modifier.height(16.dp))
+                    ReceiverSections(viewModel, currentBand, frequency, themeColor)
                 }
             }
         }
@@ -309,5 +260,71 @@ fun RadioScreen(
                 onCycleTheme = onCycleTheme
             )
         }
+    }
+}
+
+/*
+ * Everything below the dial: the band's stations, the weather on the WX band, and the directory.
+ *
+ * One composable for both layouts. The wide one used to have only the stations, so turning the phone
+ * sideways took the weather and its warnings off the screen without a word.
+ */
+@Composable
+private fun ReceiverSections(
+    viewModel: RadioViewModel,
+    currentBand: RadioBand,
+    frequency: String,
+    themeColor: Color,
+) {
+    val dim = themeColor.copy(alpha = 0.6f)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PresetListColumn(
+            band = currentBand,
+            currentFreq = frequency,
+            viewModel = viewModel,
+            color = themeColor,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 240.dp)
+        )
+
+        /*
+         * WX is shown on its own band only. The atmospheric readout is a different kind of thing from a
+         * transmitter and putting it above the presets on every band would push the dial's actual
+         * content down for no reason.
+         */
+        if (currentBand == RadioBand.WX) {
+            val wx by viewModel.wx.collectAsStateWithLifecycle()
+            val wxArea by viewModel.wxArea.collectAsStateWithLifecycle()
+            WxSection(
+                wx = wx,
+                area = wxArea,
+                bright = themeColor,
+                dim = dim,
+                onRefresh = { viewModel.refreshWx() },
+                onSetArea = { viewModel.setWxArea(it) },
+            )
+        }
+
+        val query by viewModel.searchQuery.collectAsStateWithLifecycle()
+        val results by viewModel.searchResults.collectAsStateWithLifecycle()
+        val searching by viewModel.searching.collectAsStateWithLifecycle()
+        val searchNote by viewModel.searchNote.collectAsStateWithLifecycle()
+        DirectorySection(
+            query = query,
+            results = results,
+            searching = searching,
+            note = searchNote,
+            isPinned = { viewModel.isPinned(it) },
+            bright = themeColor,
+            dim = dim,
+            onQueryChange = { viewModel.updateSearch(it) },
+            onSearch = { viewModel.runSearch() },
+            onTune = { viewModel.tuneTo(it) },
+            onPin = { viewModel.pin(it) },
+            onUnpin = { viewModel.unpin(it) },
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
     }
 }

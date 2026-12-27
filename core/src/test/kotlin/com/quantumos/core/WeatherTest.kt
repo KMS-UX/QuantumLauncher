@@ -2,7 +2,6 @@ package com.quantumos.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class WeatherTest {
@@ -56,7 +55,7 @@ class WeatherTest {
         for (r in WxRegion.entries) {
             val src = WxRegions.alertSource(r)
             if (src.coverage == AlertCoverage.NONE) {
-                assertTrue(src.endpoint == null, "${r.name} claims an endpoint it cannot use")
+                assertTrue(src.targets.isEmpty(), "${r.name} claims a feed it cannot use")
             }
         }
     }
@@ -78,21 +77,6 @@ class WeatherTest {
     }
 
     @Test
-    fun `alerts are only authoritative when a real source answered`() {
-        val hk = WxRegions.alertSource(WxRegion.HONG_KONG)
-        assertTrue(WxState(region = WxRegion.HONG_KONG, alertSource = hk).alertsAreAuthoritative)
-        // Same empty list, but the source could not be reached: must NOT read as "no warnings".
-        assertFalse(
-            WxState(region = WxRegion.HONG_KONG, alertSource = hk, error = "NO ROUTE")
-                .alertsAreAuthoritative
-        )
-        assertFalse(
-            WxState(region = WxRegion.JAPAN, alertSource = WxRegions.alertSource(WxRegion.JAPAN))
-                .alertsAreAuthoritative
-        )
-    }
-
-    @Test
     fun `wind bearing becomes a compass point`() {
         fun w(deg: Int) = WxReading(0.0, 0.0, 0, 0.0, 0.0, 0.0, deg, 0).windCardinal
         assertEquals("N", w(0))
@@ -101,6 +85,12 @@ class WeatherTest {
         assertEquals("W", w(270))
         assertEquals("N", w(359))
         assertEquals("NW", w(315))
+        // Each point is 22.5 degrees wide. Read as 22, a fifth of all bearings came out one point off.
+        assertEquals("NNW", w(342))
+        assertEquals("NW", w(326))
+        assertEquals("NNW", w(348))
+        assertEquals("N", w(349))
+        assertEquals("N", w(-5))
     }
 
     @Test

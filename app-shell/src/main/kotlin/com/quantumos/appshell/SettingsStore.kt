@@ -39,6 +39,7 @@ object SettingsStore {
     private const val KEY_VOICE_H2 = "quark_voice_h2"
     private const val KEY_CALLSIGN = "field_net_callsign"
     private const val KEY_WX_REGION = "wx_region_override"
+    private const val KEY_WX_AREA = "wx_area"
     private const val KEY_CUES = "sound_cues_enabled"
 
     private fun prefs(context: Context) =
@@ -132,7 +133,7 @@ object SettingsStore {
      * A DIAGNOSTIC, and it exists for an honest reason: the Japanese alert feed cannot be tested
      * from Hong Kong, because the region is derived from where the unit is standing. Without this
      * the JMA support would have shipped verifiable only by travelling. Callers must mark a forced
-     * region as forced -- `WeatherClient` appends FORCED to the source note -- so an override left
+     * region as forced -- the WX panel's first line says REGION FORCED -- so an override left
      * switched on can never be mistaken for a detected region.
      */
     fun loadWxRegionOverride(context: Context): WxRegion? =
@@ -158,6 +159,18 @@ object SettingsStore {
     fun saveWxRegionOverride(context: Context, region: WxRegion?) {
         prefs(context).edit().apply {
             if (region == null) remove(KEY_WX_REGION) else putString(KEY_WX_REGION, region.name)
+        }.apply()
+    }
+
+    /**
+     * The Japanese warning area the Operator set by hand in RADIO's WX band, as a JMA office code, or
+     * null to take it from the position. A code that JMA no longer has is ignored by the reader.
+     */
+    fun loadWxArea(context: Context): String? = prefs(context).getString(KEY_WX_AREA, null)
+
+    fun saveWxArea(context: Context, code: String?) {
+        prefs(context).edit().apply {
+            if (code == null) remove(KEY_WX_AREA) else putString(KEY_WX_AREA, code)
         }.apply()
     }
 }
