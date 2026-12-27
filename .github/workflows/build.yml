@@ -38,17 +38,8 @@ jobs:
       - name: Run unit tests
         run: gradle test --no-daemon --stacktrace
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
-
-      - name: Upload debug APK
-        uses: actions/upload-artifact@v4
-        continue-on-error: true   # a storage-quota hiccup here must not mask a green build/test
-        with:
-          name: quantumos-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-
-      # Release build — only runs when the keystore secret is present.
+      # The signing key, when its secrets are present. It comes before both builds, because both use it:
+      # a new throwaway key on every run would make Android refuse each update.
       # Director: add KEYSTORE_BASE64, KEYSTORE_STORE_PASSWORD, and KEYSTORE_KEY_PASSWORD
       # as repository secrets (Settings → Secrets and variables → Actions) to activate these steps.
       - name: Decode release keystore
@@ -60,6 +51,16 @@ jobs:
         run: |
           printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=quantumos-release\nkeyPassword=%s\n' \
             "$KEYSTORE_STORE_PASSWORD" "$KEYSTORE_KEY_PASSWORD" > keystore.properties
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        continue-on-error: true   # a storage-quota hiccup here must not mask a green build/test
+        with:
+          name: quantumos-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
 
       - name: Build release APK
         if: env.KEYSTORE_BASE64 != ''

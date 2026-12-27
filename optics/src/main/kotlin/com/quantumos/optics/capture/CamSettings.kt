@@ -24,7 +24,7 @@ data class CamSettings(
     val fxSubjectDistance: Float = 1.5f,
     val fxFromTilt: Boolean = false,
     val burn: Boolean = true,
-    val stampPosition: Boolean = true,
+    val stampPosition: Boolean = false,
     val goodOldTimes: Boolean = false,
     val developDelay: Boolean = true,
     val doubleExposure: Boolean = false,

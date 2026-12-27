@@ -34,6 +34,14 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Same key as the release build when it is there, so either build installs over the other
+            // and an update never needs an uninstall, which would erase recordings and settings.
+            // Without it (a local build) the computer's own debug key is used, as before.
+            if (keystorePropsFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
         release {
             isMinifyEnabled = false
             if (keystorePropsFile.exists()) {

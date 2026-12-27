@@ -107,6 +107,34 @@ To renew the town table: `https://www.jma.go.jp/bosai/common/const/class20relm.j
 
 ---
 
+## Repair branch: photos kept, messages kept, updates without a wipe (27 December 2026)
+
+**Not tried on a phone yet.**
+
+**CAM**
+- The camera's own photo is always kept. Film versions, double exposures and FIX EMULSION are new
+  photos, shown in the gallery only once they're written completely and compared.
+- No blur, unless DEFOCUS FX is chosen. It starts OFF and is labelled as an effect. A tap focuses the
+  real lens.
+- No invented position. With POSITION STAMP on (it starts OFF) and MAPS' location access, a fix under two
+  minutes old is printed with its accuracy. Otherwise there's no line. Old spool entries lose the invented one.
+- A failed photo or a camera that can't start says so, with no shutter sound and no frame number.
+- Film, settings and a waiting first exposure survive turning the phone and leaving CAM.
+
+**COMMS and SIGNAL**
+- What is on the screen is where a message goes, with a TO line beside the box.
+- A message says SENDING, then SENT TO N UNITS or NOT SENT with a reason. SEND AGAIN reaches only the
+  units that lack it. Units with the older version still understand it.
+- Messages are kept on the phone, outside Android's cloud backup. CLEAR LOG asks first.
+- SIGNAL decodes with the exact decoder, offline. The model's guess comes only on a press, labelled as a
+  guess.
+
+**Updates:** GitHub's debug and release apps now carry the same key, so each installs over the other. An
+app from before this change may have another key. Android then refuses the first install: keep the old app
+until its recordings are copied out, because uninstalling erases them.
+
+---
+
 ## ▶ RESUME HERE
 **Current milestone:** **CHECKPOINT β IS CUT.** FIELD NET was proven on hardware — the last unproven
 subsystem — and the four remaining items were built and closed.
