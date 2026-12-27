@@ -1,5 +1,7 @@
 package com.quantumos.comms.ui.screens
 
+import android.app.Activity
+import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
@@ -16,15 +18,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.quantumos.appshell.ButtonEmphasis
@@ -62,6 +74,14 @@ fun CipherScreen(
 ) {
     val font = Fonts.ChakraPetch
     val fmt = state.cipherFormat
+    var showPassphrase by remember { mutableStateOf(false) }
+
+    // Keeps the plaintext and the passphrase out of screenshots and the recent-apps preview.
+    val window = (LocalContext.current as? Activity)?.window
+    DisposableEffect(window) {
+        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
 
     Column(
         Modifier
@@ -118,7 +138,15 @@ fun CipherScreen(
         // ---- passphrase, only where it means something ----
         if (fmt?.needsPassphrase == true) {
             Spacer(Modifier.height(10.dp))
-            Text("PASSPHRASE", color = dim, fontFamily = font, fontSize = 11.sp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("PASSPHRASE", color = dim, fontFamily = font, fontSize = 11.sp)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    if (showPassphrase) "[ HIDE ]" else "[ SHOW ]",
+                    color = dim, fontFamily = font, fontSize = 10.sp,
+                    modifier = Modifier.clickable { showPassphrase = !showPassphrase }.padding(4.dp),
+                )
+            }
             Spacer(Modifier.height(4.dp))
             ConsoleField(
                 value = state.cipherPassphrase,
@@ -126,7 +154,16 @@ fun CipherScreen(
                 bright = bright, dim = dim, font = font,
                 singleLine = true,
                 heightDp = 40,
+                secret = true,
+                hidden = !showPassphrase,
             )
+            if (state.cipherEncodeMode && state.cipherPassphrase.length in 1 until SHORT_PASSPHRASE) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "SHORT PASSPHRASE \u2014 CAN BE GUESSED. USE FOUR WORDS OR MORE.",
+                    color = Phosphor.Warn, fontFamily = font, fontSize = 9.sp,
+                )
+            }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -173,8 +210,9 @@ fun CipherScreen(
                 Spacer(Modifier.weight(1f))
                 // On AUTO, name the format that actually matched -- the Operator asked a question
                 // and which format it was is part of the answer.
-                if (state.cipherOk && fmt != null) {
-                    Text(fmt.label, color = dim, fontFamily = font, fontSize = 10.sp)
+                val made = state.cipherOutputFormat
+                if (state.cipherOk && made != null) {
+                    Text(made.label, color = dim, fontFamily = font, fontSize = 10.sp)
                 }
             }
             Spacer(Modifier.height(4.dp))
@@ -204,6 +242,8 @@ fun CipherScreen(
         Spacer(Modifier.height(12.dp))
     }
 }
+
+private const val SHORT_PASSPHRASE = 16
 
 @Composable
 private fun ModeTab(
@@ -268,6 +308,9 @@ private fun ConsoleField(
     font: androidx.compose.ui.text.font.FontFamily,
     singleLine: Boolean,
     heightDp: Int,
+    /** Tells the keyboard not to suggest, learn or sync what is typed here. */
+    secret: Boolean = false,
+    hidden: Boolean = false,
 ) {
     Row(
         Modifier
@@ -282,6 +325,8 @@ private fun ConsoleField(
             value = value,
             onValueChange = onChange,
             singleLine = singleLine,
+            keyboardOptions = if (secret) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
+            visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
             textStyle = TextStyle(color = bright, fontFamily = font, fontSize = 13.sp),
             cursorBrush = SolidColor(bright),
             modifier = Modifier.fillMaxSize(),

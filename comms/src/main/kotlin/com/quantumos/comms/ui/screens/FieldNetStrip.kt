@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -79,9 +78,8 @@ fun FieldNetStrip(
     // act, and it stays an act.
     LaunchedEffect(Unit) { viewModel.surveyFieldNet() }
 
-    // The net follows this channel's life. Leaving the channel stows the radio rather than leaving
-    // it advertising behind the Operator's back.
-    DisposableEffect(Unit) { onDispose { viewModel.closeFieldNet() } }
+    // The net isn't tied to this strip. It stays up while the Operator reads CIPHER or LOG or turns
+    // the unit, and CommsActivity closes it when COMMS leaves the screen.
 
     Column(
         Modifier
@@ -120,7 +118,10 @@ fun FieldNetStrip(
             Spacer(Modifier.height(4.dp))
             Text(
                 it,
-                color = if (net.status == FieldNetStatus.ON_NET) dim else Phosphor.Warn,
+                color = when (net.status) {
+                    FieldNetStatus.ON_NET, FieldNetStatus.STOWED -> dim
+                    else -> Phosphor.Warn
+                },
                 fontFamily = Fonts.ChakraPetch,
                 fontSize = 9.sp,
             )
@@ -142,12 +143,11 @@ fun FieldNetStrip(
                 viewModel.setCallsign(draft)
                 editingCallsign = false
             }
-            // Says what will happen rather than letting the Operator discover it: the callsign is
-            // read from a GATT characteristic at link time, so a change mid-session does not reach
-            // peers already linked.
+            // Says what will happen rather than letting the Operator discover it: a linked unit read
+            // the callsign when it linked, and learns the new one from the next message.
             Spacer(Modifier.height(4.dp))
             Text(
-                "APPLIES TO LINKS OPENED AFTER THE CHANGE",
+                "LINKED UNITS SEE IT WITH YOUR NEXT MESSAGE",
                 color = dim, fontFamily = Fonts.ChakraPetch, fontSize = 9.sp,
             )
         }
@@ -183,7 +183,8 @@ fun FieldNetStrip(
 
             if (net.status == FieldNetStatus.ON_NET || net.status == FieldNetStatus.LISTEN_ONLY) {
                 Text(
-                    "${net.linkedCount} LINKED / ${net.peers.size} SEEN",
+                    "${net.linkedCount} LINKED / ${net.peers.size} SEEN" +
+                        if (net.listening > 0) " / ${net.listening} LISTENING" else "",
                     color = dim, fontFamily = Fonts.ChakraPetch, fontSize = 10.sp,
                 )
             }
@@ -249,7 +250,9 @@ fun FieldNetStrip(
                     )
                 }
             }
-        } else if (net.status == FieldNetStatus.ON_NET || net.status == FieldNetStatus.LISTEN_ONLY) {
+        } else if (net.listening == 0 &&
+            (net.status == FieldNetStatus.ON_NET || net.status == FieldNetStatus.LISTEN_ONLY)
+        ) {
             Spacer(Modifier.height(8.dp))
             Text(
                 "NO UNITS IN RANGE",

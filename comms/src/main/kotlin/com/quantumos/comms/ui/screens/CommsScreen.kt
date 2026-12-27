@@ -14,7 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,7 +42,7 @@ fun CommsScreen(
     onCycleHue: () -> Unit,
     contentPadding: PaddingValues
 ) {
-    var tab by remember { mutableStateOf(CommsTab.CHANNELS) }
+    var tab by rememberSaveable { mutableStateOf(CommsTab.CHANNELS) }
     val bright = Phosphor.bright(hue)
     val dim = Phosphor.dim(hue)
     val state by viewModel.state.collectAsState()

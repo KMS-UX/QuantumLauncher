@@ -326,6 +326,56 @@ class FieldLinkTest {
         assertEquals(LinkEvent.Partial(1, 2), e)
     }
 
+    @Test
+    fun `a message cut off halfway is reported once, with who and how much`() {
+        val tx = FieldTransmission("RECON-2", "This message will never be finished by its sender.")
+        val chunks = FieldLink.chunkTransmission(tx, 7, 30)
+        val r = FieldLinkReassembler(ttlMs = 1_000L)
+        r.accept(peer, chunks[0], 0L)
+        assertEquals(emptyList(), r.expire(500L))
+        // Other traffic sweeps the buffer too, and must not swallow the report.
+        r.accept("OTHER", "QOS1:1:1/1|HQ-6|x", 5_000L)
+        assertEquals(listOf(LostMessage(peer, "RECON-2", 1, chunks.size)), r.expire(5_000L))
+        assertEquals(emptyList(), r.expire(5_000L))
+    }
+
+    // ---------- the same number, another message ----------
+
+    @Test
+    fun `a sender that restarts its numbers is heard`() {
+        val r = FieldLinkReassembler()
+        assertTrue(r.accept(peer, "QOS2:1:1/1|HQ-6|*|first", 1_000L) is LinkEvent.Received)
+        assertEquals(
+            LinkEvent.Received(FieldTransmission("HQ-6", "second")),
+            r.accept(peer, "QOS2:1:1/1|HQ-6|*|second", 11_000L),
+        )
+    }
+
+    @Test
+    fun `a new message that begins like the last one is still whole`() {
+        // The first chunks are identical, so they look like retries until the words differ.
+        val old = FieldLink.chunkTransmission(FieldTransmission("HQ-6", "Hold at the north ridge until 0600."), 1, minimal)
+        val fresh = FieldLink.chunkTransmission(FieldTransmission("HQ-6", "Hold at the north ridge until 0900."), 1, minimal)
+        assertEquals(old.first(), fresh.first())
+        val r = FieldLinkReassembler()
+        old.forEach { r.accept(peer, it, 1_000L) }
+        val events = fresh.map { r.accept(peer, it, 9_000L) }
+        assertEquals(
+            listOf(LinkEvent.Received(FieldTransmission("HQ-6", "Hold at the north ridge until 0900."))),
+            events.filterIsInstance<LinkEvent.Received>(),
+        )
+        assertEquals(0, r.inFlight)
+    }
+
+    @Test
+    fun `one message over two links to the same unit is shown once`() {
+        val tx = FieldTransmission("RECON-2", "North ridge clear, no contact, holding.")
+        val chunks = FieldLink.chunkTransmission(tx, 7, minimal)
+        val r = FieldLinkReassembler()
+        assertEquals(LinkEvent.Received(tx), chunks.map { r.accept("ADDRESS-1", it, 1_000L) }.last())
+        assertEquals(LinkEvent.Echo(tx), chunks.map { r.accept("ADDRESS-2", it, 1_500L) }.last())
+    }
+
     // ---------- callsign ----------
 
     @Test
