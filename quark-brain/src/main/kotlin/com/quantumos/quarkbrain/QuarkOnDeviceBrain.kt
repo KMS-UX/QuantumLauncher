@@ -10,12 +10,15 @@ import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.quantumos.core.StartGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -129,6 +132,8 @@ sealed interface BrainReadyState {
     data object Loading : BrainReadyState
     data object Loaded : BrainReadyState
     data class Err(val message: String) : BrainReadyState
+    // The last load ended the whole app. It waits for the Operator; see retryLoad().
+    data object Held : BrainReadyState
 }
 
 class QuarkOnDeviceBrain(
@@ -270,6 +275,11 @@ Stay in character at all times. Keep the Operator vital.
     val isPresent: Boolean get() = isInstalled(_activeModel.value)
     val isLoaded: Boolean get() = _engine != null && _conversation != null
 
+    // The runtime is native code: too little memory or a bad set of weights ends the app with nothing
+    // to catch, and QUARK would do it again each time she's opened.
+    private val startGuard = StartGuard(File(context.filesDir, "quark-brain-starting"))
+    private val loadLock = Mutex()   // a second caller waits for the first instead of loading 2.6 GB twice
+
     private var _engine: Engine? = null
     private var _conversation: Conversation? = null  // kept open across turns; manages history internally
     // Tracks whether the system prompt has been injected into the first user turn. Gemma 4 doesn't
@@ -289,6 +299,7 @@ Stay in character at all times. Keep the Operator vital.
     fun setActiveModel(model: QuarkModel) {
         if (model.id == _activeModel.value.id) return
         unload()
+        startGuard.release()   // another set, chosen by hand: the old one's crash says nothing about it
         _activeModel.value = model
         prefs.edit().putString(KEY_ACTIVE, model.id).apply()
         refreshInstalled()
@@ -366,6 +377,7 @@ Stay in character at all times. Keep the Operator vital.
                     }
                 }
                 refreshInstalled()
+                startGuard.release()
                 _state.value = BrainReadyState.Present
             } catch (e: Exception) {
                 _state.value = BrainReadyState.Err("IMPORT FAILED: " + (e.message?.take(80) ?: ""))
@@ -397,6 +409,7 @@ Stay in character at all times. Keep the Operator vital.
                 _state.value = BrainReadyState.Transferring(0f, 0L, size)
                 src.copyTo(fileFor(target), overwrite = true)
                 refreshInstalled()
+                startGuard.release()
                 _state.value = BrainReadyState.Present
             } catch (e: Exception) {
                 _state.value = BrainReadyState.Err("IMPORT FAILED: " + (e.message?.take(80) ?: ""))
@@ -423,13 +436,26 @@ Stay in character at all times. Keep the Operator vital.
 
     // ---------- loading ----------
 
-    suspend fun loadModel(): Boolean = withContext(Dispatchers.IO) {
-        if (isLoaded) { _state.value = BrainReadyState.Loaded; return@withContext true }
-        if (!isPresent) return@withContext false
+    suspend fun loadModel(): Boolean = withContext(Dispatchers.IO) { loadLock.withLock { load() } }
+
+    /** The Operator's word to try again after a load that ended the app. */
+    suspend fun retryLoad(): Boolean {
+        startGuard.release()
+        return loadModel()
+    }
+
+    private fun load(): Boolean {
+        if (isLoaded) { _state.value = BrainReadyState.Loaded; return true }
+        if (!isPresent) return false
+        if (!startGuard.arm()) {
+            _state.value = if (startGuard.held) BrainReadyState.Held
+            else BrainReadyState.Err("START GUARD NOT WRITTEN" + NL + "Free some storage and retry.")
+            return false
+        }
         // modelFile resolves through the ACTIVE slot, so switching models is honoured here with no
         // other change to the load path.
         _state.value = BrainReadyState.Loading
-        return@withContext try {
+        return try {
             val eng = Engine(EngineConfig(
                 modelPath = modelFile.absolutePath,
                 backend = Backend.CPU()
@@ -439,13 +465,15 @@ Stay in character at all times. Keep the Operator vital.
                 systemInstruction = Contents.of(systemPrompt),
                 samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.7)
             )
-            _engine = eng
             _conversation = eng.createConversation(convConfig)
+            _engine = eng
             _state.value = BrainReadyState.Loaded
             true
-        } catch (e: Exception) {
-            _state.value = BrainReadyState.Err("LOAD FAILED: ${e.message?.take(120)}")
+        } catch (t: Throwable) {
+            _state.value = BrainReadyState.Err("LOAD FAILED: ${t.message?.take(120)}")
             false
+        } finally {
+            startGuard.done()
         }
     }
 

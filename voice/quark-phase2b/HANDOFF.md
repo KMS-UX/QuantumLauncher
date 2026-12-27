@@ -40,11 +40,17 @@ matches):
 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2
 ```
 On the Fold 6: download that `.tar.bz2` to the phone, then in the QUARK assistant view:
-1. Triple-tap the **QUARK** title → debug indicators appear.
-2. Tap **`// VOICE-ID: PLACEHOLDER`** → it flips to **`QUARK-H2`**.
-3. Tap **`// [IMPORT VOICE MODEL]`** → pick the downloaded tarball. It extracts to
-   `filesDir/quark_voice/kokoro/` and the status shows `MODEL READY`.
-4. Tap **`// VOICE: OFF`** → `ON`. Type a line → QUARK speaks in **her** voice.
+1. Tap the **QUARK** title. `IDENTITY` should name `QUARK-H2`, and `SPEECH` should be `ON`.
+2. Tap **`[ MANAGE RESOURCES ]`**, then **`PICK FILE`** (or `RE-IMPORT`) under `VOICE`, and pick the
+   downloaded tarball. The status shows `MODEL READY`.
+3. Go back and type a line → QUARK speaks in **her** voice.
+
+The import unpacks into `filesDir/quark_voice/kokoro.incoming/`, checks every file against the
+archive, writes `import-complete.txt` and only then renames the folder to `kokoro/`. A stopped or
+damaged import leaves the old voice as it was. An install from before this check keeps working.
+
+`VOICE HELD` means that the last start of this voice ended the whole app. It isn't tried again until
+you tap `RETRY` or import the tarball again; until then she speaks in the placeholder voice.
 
 `VoiceModelProvisioner` builds sherpa's `voices` file automatically: a copy of the tarball's own
 `voices.bin` (same total size the model expects) with one speaker slot overwritten by our owned H2
@@ -56,7 +62,7 @@ of the crash-on-import / crash-on-toggle bug fixed 2026-07-04 — see BUILD_LOG)
 ## Step 3 — the latency re-check (the actual Phase 2b acceptance)
 
 On the Fold 6, read the LOG channel's `VOICE: TTS_START …ms · PLAYBACK …ms` per spoken reply:
-- Engine is warmed at build/first-enable (`warmUp()`), so cold cost should hide in the Scan beat.
+- The engine warms itself as it starts, so cold cost should hide in the Scan beat.
 - If warm start-latency reads as **deliberate** → ship H2 as the live voice.
 - If it reads as **broken** even warmed → keep the placeholder for real-time lines and reserve H2
   for set-pieces (boot greeting, status reports). Record it as a decision, not a silent

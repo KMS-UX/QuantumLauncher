@@ -67,11 +67,9 @@ import android.net.Uri
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import com.quantumos.core.DistressCheck
 import com.quantumos.core.QuarkReflexPosture
 import com.quantumos.shell.ai.VoiceModelProvisioner
 import com.quantumos.quarkavatar.ui.QuarkProjection
-import com.quantumos.core.ScriptedResponse
 import com.quantumos.core.SoundCue
 import com.quantumos.quarkbrain.BrainReadyState
 import com.quantumos.quarkbrain.QuarkModel
@@ -171,8 +169,10 @@ class QuarkAssistantActivity : ComponentActivity() {
             }
 
             // The open beat: brief PLEASE STANDBY → "assistant opened" line (Scan → Idle). Fires once.
-            var standby by remember { mutableStateOf(true) }
+            // Saved, so turning the phone doesn't open her a second time.
+            var standby by rememberSaveable { mutableStateOf(true) }
             LaunchedEffect(Unit) {
+                if (!standby) return@LaunchedEffect
                 delay(650)
                 standby = false
                 parser.speakOpened()
@@ -234,6 +234,8 @@ class QuarkAssistantActivity : ComponentActivity() {
             // The live backend readout (engine identity + why it is down). See
             // QuantumRuntime.voiceDiagnostic for why MODEL below is not sufficient on its own.
             val voiceDiagnostic by QuantumRuntime.voiceDiagnostic.collectAsState()
+            val voiceHeld by QuantumRuntime.voiceHeld.collectAsState()
+            val openQuestion by QuantumRuntime.openQuestion.collectAsState()
             val ctx = LocalContext.current
             val voiceModelLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenDocument()
@@ -450,10 +452,9 @@ class QuarkAssistantActivity : ComponentActivity() {
                                 killSwitchActive = killSwitchActive,
                                 voiceOn = voiceOn,
                                 isH2 = voiceId == QuantumRuntime.VoiceIdentity.QUARK_H2,
-                                voiceModelStatus = voiceModelStatus,
-                                voiceModelReady = voiceModel.modelReady,
-                                voiceModelMissing = voiceModel.missing,
                                 voiceDiagnostic = voiceDiagnostic,
+                                voiceHeld = voiceHeld,
+                                onRetryVoice = { QuantumRuntime.retryVoice() },
                                 color = color, dimColor = dimColor, font = font,
                                 onToggleKillSwitch = { QuantumRuntime.toggleKillSwitch() },
                                 onToggleVoice = { QuantumRuntime.toggleVoice() },
@@ -554,6 +555,9 @@ class QuarkAssistantActivity : ComponentActivity() {
                                 voiceModelReady = voiceModel.modelReady,
                                 voiceModelMissing = voiceModel.missing,
                                 voiceModelStatus = voiceModelStatus,
+                                voiceHeld = voiceHeld,
+                                onRetryVoice = { QuantumRuntime.retryVoice() },
+                                onRetryLoad = { scope.launch { onDeviceBrain.retryLoad() } },
                                 onImportVoiceModel = {
                                     voiceModelLauncher.launch(
                                         arrayOf("application/x-bzip2", "application/octet-stream", "*/*")
@@ -581,6 +585,7 @@ class QuarkAssistantActivity : ComponentActivity() {
                             // ----- conversation log -----
                             ConversationLog(
                                 entries = convo,
+                                openQuestion = openQuestion,
                                 crisisResource = engine.effectiveCrisisResource(),
                                 color = color, dimColor = dimColor, font = font,
                                 modifier = Modifier.weight(1f).fillMaxWidth()
@@ -594,37 +599,10 @@ class QuarkAssistantActivity : ComponentActivity() {
                             Spacer(Modifier.height(8.dp))
 
                             // ----- free-text entry -----
-                            // Production default: routes to the real on-device brain, holding SCAN for
-                            // the full real inference latency — thinking takes a real beat because
-                            // there's a real model thinking. The kill switch (brief §4) is the only way
-                            // back to the deterministic scripted loop.
+                            // Plain orders work the unit; the rest goes to the real on-device brain,
+                            // or to the scripted loop under the kill switch. See QuantumRuntime.ask.
                             FreeTextEntry(color = color, dimColor = dimColor, font = font) { input ->
-                                // Words that say someone is in danger never go to the model. The banked
-                                // reply and the help line answer them, whatever else is loaded.
-                                if (!killSwitchActive && brainLoaded && !DistressCheck.matches(input)) {
-                                    scope.launch {
-                                        QuantumRuntime.playCue(SoundCue.KEY_TICK)
-                                        // Set SCAN immediately — the model holds it for the full inference.
-                                        engine.dispatchQuarkReflex(
-                                            "ON_DEVICE_SCAN", QuarkReflexPosture.SCAN, "", SoundCue.CHIRP_SCAN
-                                        )
-                                        val response = onDeviceBrain.reply(input)
-                                        // Route through quarkSay to log the exchange and settle posture.
-                                        engine.quarkSay(
-                                            trigger = input, isUserInput = true,
-                                            response = ScriptedResponse(
-                                                intent = "ON_DEVICE",
-                                                posture = QuarkReflexPosture.IDLE,
-                                                text = response,
-                                                audio = null,
-                                                scanFirst = false,
-                                                isCrisis = false
-                                            )
-                                        )
-                                    }
-                                } else {
-                                    parser.parseInput(input)
-                                }
+                                QuantumRuntime.ask(input)
                             }
                         }
                     }
@@ -644,21 +622,23 @@ private fun WindowInsetsPadding() = androidx.compose.foundation.layout.WindowIns
 @Composable
 private fun ConversationLog(
     entries: List<com.quantumos.core.ConversationEntry>,
+    openQuestion: String?,
     crisisResource: String,
     color: Color,
     dimColor: Color,
     font: FontFamily,
     modifier: Modifier
 ) {
-    if (entries.isEmpty()) {
+    if (entries.isEmpty() && openQuestion == null) {
         Box(modifier, contentAlignment = Alignment.Center) {
             Text("QUARK STANDING BY // ASK OR TAP THE RAIL", color = dimColor, fontFamily = font, fontSize = 12.sp)
         }
         return
     }
     val listState = rememberLazyListState()
-    LaunchedEffect(entries.size) {
-        if (entries.isNotEmpty()) listState.animateScrollToItem(entries.lastIndex)
+    LaunchedEffect(entries.lastOrNull()?.seq, openQuestion) {
+        val last = entries.lastIndex + if (openQuestion != null) 1 else 0
+        if (last >= 0) listState.animateScrollToItem(last)
     }
     LazyColumn(
         state = listState,
@@ -698,6 +678,12 @@ private fun ConversationLog(
                 }
             }
         }
+        if (openQuestion != null) item {
+            Column(Modifier.fillMaxWidth()) {
+                Text("> $openQuestion", color = dimColor, fontFamily = font, fontSize = 11.sp)
+                Text("PLEASE STANDBY", color = color, fontFamily = font, fontSize = 13.sp)
+            }
+        }
     }
 }
 
@@ -706,6 +692,8 @@ private fun ConversationLog(
 @Composable
 private fun CommandRail(font: FontFamily, color: Color, dimColor: Color) {
     val parser = QuantumRuntime.parser
+    val state by QuantumRuntime.engine.masterState.collectAsState()
+    val beacon = state.environment.beacon
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             RailButton("STATUS", Glyph.StatusReport, Modifier.weight(1f), color, dimColor, font) { parser.railStatusReport() }
@@ -713,7 +701,11 @@ private fun CommandRail(font: FontFamily, color: Color, dimColor: Color) {
             RailButton("PHOSPHOR", Glyph.Phosphor, Modifier.weight(1f), color, dimColor, font) { parser.railCyclePhosphor() }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            RailButton("BEACON", Glyph.Beacon, Modifier.weight(1f), color, dimColor, font) { parser.railLightBeacon() }
+            // Names what the lamp does, not what was pressed.
+            RailButton(
+                beacon.short, Glyph.Beacon, Modifier.weight(1f),
+                if (beacon.isTrouble) Phosphor.Warn else color, dimColor, font
+            ) { parser.railLightBeacon() }
             RailButton("SAY", Glyph.Say, Modifier.weight(1f), color, dimColor, font) { parser.railSaySomething() }
             RailButton("WARN", Glyph.Warn, Modifier.weight(1f), color, dimColor, font) { parser.railTriggerWarn() }
         }
@@ -768,6 +760,9 @@ private fun QuarkResourcesPanel(
     voiceModelReady: Boolean = false,
     voiceModelMissing: List<String> = emptyList(),
     voiceModelStatus: String = "",
+    voiceHeld: Boolean = false,
+    onRetryVoice: () -> Unit = {},
+    onRetryLoad: () -> Unit = {},
     onImportVoiceModel: () -> Unit = {},
     onDismiss: (() -> Unit)? = null,
     onSelectModel: (QuarkModel) -> Unit,
@@ -790,12 +785,16 @@ private fun QuarkResourcesPanel(
             color = color, fontFamily = font, fontSize = 14.sp, fontWeight = FontWeight.Bold
         )
         Text(
-            if (brainLoaded)
-                "SELECT A SET TO RUN HER ON. INSTALLED SETS STAY ON THE DEVICE, SO SWITCHING BACK " +
-                "COSTS NOTHING."
-            else
-                "HER NEURAL WEIGHTS ARE NOT YET ON THIS DEVICE. NOTHING IS TRANSFERRED WITHOUT " +
-                "YOUR TAP BELOW.",
+            when {
+                brainLoaded ->
+                    "SELECT A SET TO RUN HER ON. INSTALLED SETS STAY ON THE DEVICE, SO SWITCHING BACK " +
+                    "COSTS NOTHING."
+                activeModel.id in installedModels ->
+                    "HER NEURAL WEIGHTS ARE ON THIS DEVICE BUT NOT RUNNING."
+                else ->
+                    "HER NEURAL WEIGHTS ARE NOT YET ON THIS DEVICE. NOTHING IS TRANSFERRED WITHOUT " +
+                    "YOUR TAP BELOW."
+            },
             color = dimColor, fontFamily = font, fontSize = 11.sp
         )
 
@@ -846,6 +845,15 @@ private fun QuarkResourcesPanel(
                     }
                     is BrainReadyState.Loaded -> {
                         Text("WEIGHTS LOADED // ONLINE", color = color, fontFamily = font, fontSize = 12.sp)
+                    }
+                    is BrainReadyState.Held -> {
+                        Text("BRAIN HELD", color = Phosphor.Warn, fontFamily = font, fontSize = 12.sp)
+                        Text(
+                            "THE LAST LOAD STOPPED THE APP. IT WAITS FOR YOUR WORD. RETRY, PICK ANOTHER " +
+                            "SET, OR IMPORT THIS ONE AGAIN.",
+                            color = dimColor, fontFamily = font, fontSize = 11.sp
+                        )
+                        SlotAction("RETRY", color, font, true, Modifier.fillMaxWidth(), onRetryLoad)
                     }
                     is BrainReadyState.Err -> {
                         Text("ACQUISITION ERROR", color = Phosphor.Warn, fontFamily = font, fontSize = 12.sp)
@@ -933,7 +941,18 @@ private fun QuarkResourcesPanel(
             }
             if (voiceModelStatus.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
-                Text(voiceModelStatus, color = color, fontFamily = font, fontSize = 10.sp)
+                Text(
+                    voiceModelStatus,
+                    color = if (voiceModelStatus.startsWith("IMPORT FAILED")) Phosphor.Warn else color,
+                    fontFamily = font, fontSize = 10.sp
+                )
+            }
+            if (voiceHeld) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "VOICE HELD — THE LAST START OF THIS VOICE STOPPED THE APP. RETRY OR IMPORT IT AGAIN.",
+                    color = Phosphor.Warn, fontFamily = font, fontSize = 9.sp
+                )
             }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -941,6 +960,7 @@ private fun QuarkResourcesPanel(
                     if (voiceModelReady) "RE-IMPORT" else "PICK FILE",
                     color, font, !busy, Modifier.weight(1f), onImportVoiceModel
                 )
+                if (voiceHeld) SlotAction("RETRY", color, font, true, Modifier.weight(1f), onRetryVoice)
             }
         }
 
@@ -1128,14 +1148,14 @@ private fun SlotAction(
 }
 
 // Free-text entry — a phosphor console prompt (BasicTextField, no Material chrome). Submissions route
-// through the existing QuarkParser.parseInput; the field clears after each send.
+// through QuantumRuntime.ask; the field clears once the words are taken.
 @Composable
-private fun FreeTextEntry(color: Color, dimColor: Color, font: FontFamily, onSubmit: (String) -> Unit) {
+private fun FreeTextEntry(color: Color, dimColor: Color, font: FontFamily, onSubmit: (String) -> Boolean) {
     var text by remember { mutableStateOf("") }
     val send = {
         if (text.isNotBlank()) {
             QuantumRuntime.playCue(SoundCue.KEY_TICK)   // keypad relay tick on send
-            onSubmit(text); text = ""
+            if (onSubmit(text)) text = ""   // refused while she's still busy: the words stay
         }
     }
     Row(
@@ -1200,10 +1220,9 @@ private fun QuarkConfigPanel(
     killSwitchActive: Boolean,
     voiceOn: Boolean,
     isH2: Boolean,
-    voiceModelStatus: String,
-    voiceModelReady: Boolean,
-    voiceModelMissing: List<String>,
     voiceDiagnostic: String,
+    voiceHeld: Boolean,
+    onRetryVoice: () -> Unit,
     color: Color,
     dimColor: Color,
     font: FontFamily,
@@ -1248,7 +1267,7 @@ private fun QuarkConfigPanel(
         // speak is a degraded state the Operator must see rather than discover by her silence.
         ConfigRow(
             "ENGINE", voiceDiagnostic.substringBefore(" // "),
-            if (voiceDiagnostic.contains("DOWN")) Phosphor.Warn else color, dimColor, font,
+            if (voiceDiagnostic.contains("DOWN") || voiceHeld) Phosphor.Warn else color, dimColor, font,
         )
         if (voiceDiagnostic.contains(" // ")) {
             Text(
@@ -1257,16 +1276,18 @@ private fun QuarkConfigPanel(
                 modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
             )
         }
+        if (voiceHeld) ConfigRow("[ RETRY VOICE ]", "", Phosphor.Warn, dimColor, font, onClick = onRetryVoice)
+        // Names the FALLBACK when H2 is selected but isn't the engine that speaks, so this row can never
+        // claim a voice she is not actually using.
+        val fallingBack = isH2 && !voiceDiagnostic.startsWith("QUARK-H2")
         ConfigRow(
             "IDENTITY",
-            // Still names the FALLBACK when H2 is selected without its model, so this row can never
-            // claim a voice she is not actually using.
             when {
                 !isH2 -> "PLACEHOLDER"
-                voiceModelReady -> "QUARK-H2"
-                else -> "QUARK-H2 (FALLING BACK)"
+                fallingBack -> "QUARK-H2 (FALLING BACK)"
+                else -> "QUARK-H2"
             },
-            if (isH2 && !voiceModelReady) Phosphor.Warn else color, dimColor, font,
+            if (fallingBack) Phosphor.Warn else color, dimColor, font,
             onClick = onToggleVoiceIdentity,
         )
 

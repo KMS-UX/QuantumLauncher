@@ -182,9 +182,13 @@ data class VitalityState(
 data class EnvironmentProfile(
     val activeHue: PhosphorHue = PhosphorHue.GREEN,
     val isStealthMode: Boolean = false,
-    val isBeaconActive: Boolean = false,
+    val beacon: BeaconStatus = BeaconStatus.DARK,
+    val beaconFault: String = "",
     val isSystemLocked: Boolean = false
-)
+) {
+    /** The lamp is lit: Android said so. */
+    val isBeaconActive: Boolean get() = beacon == BeaconStatus.ON
+}
 
 // M5: Operator-settable config. Both fields are deliberately EMPTY by default.
 //  - operatorName: blank → QUARK addresses "Operator" (Persona Pack voice rule 6).
@@ -228,8 +232,21 @@ data class ConversationEntry(
     val line: String,               // QUARK's resulting line
     val posture: QuarkReflexPosture,
     val showCrisisResource: Boolean,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val seq: Long = 0L,             // rises for good; the log's size stops at its cap
 )
+
+/** Which line of the conversation log to say aloud. */
+object SpokenLines {
+    /**
+     * The newest line after [lastSeq], or null when there's none, or when one of the new lines is a
+     * crisis reply: nothing is spoken over that.
+     */
+    fun next(log: List<ConversationEntry>, lastSeq: Long): ConversationEntry? {
+        val fresh = log.filter { it.seq > lastSeq }
+        return if (fresh.any { it.showCrisisResource }) null else fresh.lastOrNull()
+    }
+}
 
 data class QuantumLauncherState(
     val bootLifecycle: BootLifecycleState = BootLifecycleState.UNINITIALIZED,
@@ -279,7 +296,7 @@ class QuantumStateEngine(
                 BootLifecycleState.STEP_CORE to "CORE STATUS: SUCCESS",
                 BootLifecycleState.STEP_PHOSPHOR_DRIVER to "PHOSPHOR LINE REGISTER: READY",
                 BootLifecycleState.STEP_SENSOR_ARRAY to "SENSOR LAYER: ENUMERATING",
-                BootLifecycleState.STEP_BIOMETRICS to "BIOMETRICS CHECK: PASS",   // was "PASSUP"
+                BootLifecycleState.STEP_BIOMETRICS to "BIOMETRICS: NOT CHECKED",
                 BootLifecycleState.STEP_QUARK to "QUARK INTERACTION RAIL: COMMENCING"
             )
             for ((state, logMessage) in steppedLogs) {
@@ -353,6 +370,7 @@ class QuantumStateEngine(
     // Colour saturation is unchanged — only brightness drops. One tap toggles, fully reversible.
     fun toggleStealthMode() {
         val on = !_masterState.value.environment.isStealthMode
+        if (on) stealthYields = false                    // the newer order wins over a waiting BEACON
         updateEnvironmentProfile { it.copy(isStealthMode = on) }
         // Stealth power-down / release power-up cue (fires from the action). The SoundEngine lets these
         // two through even while stealth is engaged — they ARE the transition sound.
@@ -360,22 +378,49 @@ class QuantumStateEngine(
         logEvent("ENV: Stealth ${if (on) "ENGAGED — emission dimmed" else "RELEASED"}")
     }
 
-    // Beacon: toggle the real torch (UI-side) + raise the warn-red field flag on Home.
-    // Designed interaction rule (M3 brief): turning Beacon ON force-drops Stealth — active
-    // signalling outranks staying low-emission. Lives in core so it's unit-tested, not assumed.
-    fun toggleBeacon() {
-        val env = _masterState.value.environment
-        val turningOn = !env.isBeaconActive
-        val droppedStealth = turningOn && env.isStealthMode
-        updateEnvironmentProfile {
-            it.copy(
-                isBeaconActive = turningOn,
-                isStealthMode = if (droppedStealth) false else it.isStealthMode
-            )
+    // Beacon: the real torch and the warn-red field flag on Home. The app attaches the hardware; until
+    // it has, every request ends as a fault. Designed interaction rule (M3 brief): turning Beacon ON
+    // force-drops Stealth, because active signalling outranks staying low-emission. It drops when the
+    // lamp is confirmed: a torch that never lit is no reason to give the Operator away.
+    val beacon = BeaconControl(externalScope, ::onBeaconChanged)
+    private var stealthYields = false
+
+    /**
+     * Ask for the lamp: on, off, or the other way round when [on] is null. [onSettled] runs once
+     * Android has answered, with what was asked for; what came of it is in the environment.
+     */
+    fun askBeacon(on: Boolean? = null, onSettled: (askedOn: Boolean) -> Unit = {}) {
+        val asked = on ?: !beacon.desk.isUp
+        stealthYields = asked
+        beacon.ask(asked) {
+            val now = beacon.desk.status
+            emitAudioCue(if (now.isTrouble) SoundCue.BUZZ_DENIED else SoundCue.BLIP_BEACON)
+            onSettled(asked)
         }
-        emitAudioCue(SoundCue.BLIP_BEACON)               // beacon warn-blip ×3 (fires from the action)
-        logEvent("ENV: Beacon ${if (turningOn) "ACTIVE — field flag raised" else "DARK"}")
-        if (droppedStealth) logEvent("ENV: Stealth auto-released — Beacon takes priority.")
+    }
+
+    private fun onBeaconChanged(before: BeaconDesk, now: BeaconDesk) {
+        val status = now.status
+        updateEnvironmentProfile { it.copy(beacon = status, beaconFault = now.fault) }
+        if (status == before.status) return
+        when (status) {
+            BeaconStatus.ON -> logEvent("ENV: Beacon ACTIVE — torch confirmed lit")
+            BeaconStatus.DARK -> logEvent(
+                if (before.wait == BeaconWait.WENT_OUT) "ENV: Beacon DARK — torch was put out outside QuantumOS"
+                else "ENV: Beacon DARK"
+            )
+            BeaconStatus.TAKEN -> logEvent("ENV: Beacon NOT LIT — torch taken by camera, lights when it is free")
+            BeaconStatus.NO_FLASH -> logEvent("ENV: Beacon NOT LIT — this unit has no flash")
+            BeaconStatus.FAULT -> logEvent("ENV: Beacon FAULT — ${now.fault}")
+            BeaconStatus.LIGHTING -> Unit
+        }
+        if (status == BeaconStatus.ON && stealthYields) {
+            stealthYields = false
+            if (_masterState.value.environment.isStealthMode) {
+                updateEnvironmentProfile { it.copy(isStealthMode = false) }
+                logEvent("ENV: Stealth auto-released — Beacon takes priority.")
+            }
+        }
     }
 
     /** Raise or clear the speaking flag. Idempotent, so the voice path can call it freely. */
@@ -461,7 +506,8 @@ class QuantumStateEngine(
                     line = response.text,
                     posture = response.posture,
                     showCrisisResource = response.isCrisis,
-                    timestampMs = System.currentTimeMillis()
+                    timestampMs = System.currentTimeMillis(),
+                    seq = (log.lastOrNull()?.seq ?: 0L) + 1,
                 )
             }
             logEvent("QUARK_BRAIN: [${response.intent}] posture [${response.posture}]")
@@ -498,7 +544,7 @@ class QuantumStateEngine(
         // Cosmetic only — does NOT grab Device Admin (Bible decision 56). Real lockNow() arrives in kiosk.
         if (_masterState.value.bootLifecycle != BootLifecycleState.ACTIVE) return
         externalScope.launch {
-            logEvent("SECURITY: Secure request acknowledged.")
+            logEvent("SECURITY: Cover request acknowledged.")
             updateBootLifecycle(BootLifecycleState.PLEASE_STANDBY)
             emitAudioCue(SoundCue.STANDBY_PULSE)
             delay(300L)
@@ -506,7 +552,7 @@ class QuantumStateEngine(
             delay(200L)
             updateBootLifecycle(BootLifecycleState.DEVICE_SECURED)
             updateEnvironmentProfile { it.copy(isSystemLocked = true) }
-            logEvent("SECURITY: Perimeter sealed.")
+            logEvent("SECURITY: Screen covered. Phone not locked.")
         }
     }
 
@@ -518,7 +564,7 @@ class QuantumStateEngine(
                     environment = it.environment.copy(isSystemLocked = false)
                 )
             }
-            logEvent("SECURITY: Unsealed. Welcome back, Operator.")
+            logEvent("SECURITY: Uncovered. Welcome back, Operator.")
         }
     }
 
@@ -589,7 +635,7 @@ object NotYetWiredAiAssistBridge : AiAssistBridge {
 /*
  * OverlayGeometry — pure, unit-testable placement math for the M4 floating QUARK trigger.
  * Kept in core (no Android deps) so the edge-snap rule and the default park spot are a single
- * source of truth, exercised without an emulator, exactly like toggleBeacon's priority rule.
+ * source of truth, exercised without an emulator, exactly like BEACON's priority rule.
  * The Service feeds it raw pixel coordinates; it owns none of the WindowManager wiring.
  */
 object OverlayGeometry {
@@ -693,13 +739,24 @@ class ScriptedLineLibrary {
                 "{phosphor} phosphor. Easier on the eyes out here.",
                 "{phosphor} it is."
             ))
-            QuarkIntent.BEACON -> if (mode == "on") build(QuarkReflexPosture.IDLE, null, true, listOf(
-                "Beacon lit. You're visible now - and so is your position. Your call.",
-                "Torch on. Everyone can see you, {operator}. Make it count."
-            )) else build(QuarkReflexPosture.IDLE, null, true, listOf(
-                "Beacon dark. Position's yours again.",
-                "Light's out. Back to quiet."
-            ))
+            // The mode is what Android confirmed, never what was asked for. The trouble lines are plain
+            // status, not library canon.
+            QuarkIntent.BEACON -> when (mode) {
+                "on" -> build(QuarkReflexPosture.IDLE, null, true, listOf(
+                    "Beacon lit. You're visible now - and so is your position. Your call.",
+                    "Torch on. Everyone can see you, {operator}. Make it count."
+                ))
+                "off" -> build(QuarkReflexPosture.IDLE, null, true, listOf(
+                    "Beacon dark. Position's yours again.",
+                    "Light's out. Back to quiet."
+                ))
+                "taken" -> build(QuarkReflexPosture.WARN, null, true, listOf(
+                    "Beacon not lit. Torch taken by camera. It lights when the camera is free."
+                ))
+                "no_flash" -> build(QuarkReflexPosture.WARN, null, true, listOf("Beacon not lit. This unit has no flash."))
+                "still_lit" -> build(QuarkReflexPosture.WARN, null, true, listOf("Beacon still lit. The torch did not answer."))
+                else -> build(QuarkReflexPosture.WARN, null, true, listOf("Beacon not lit. Torch fault."))
+            }
             QuarkIntent.SAY_SOMETHING -> build(QuarkReflexPosture.IDLE, null, false, listOf(
                 "I'm tracking power, signal, and heat - the three things that decide whether you make it back. That's the job.",
                 "Still here. That's not a feature, {operator}. It's the point of me.",
@@ -757,8 +814,7 @@ class ScriptedLineLibrary {
                 "Up {uptime}. You and me both, {operator}."
             ))
             QuarkIntent.LOCK -> build(QuarkReflexPosture.IDLE, null, false, listOf(
-                "Securing. Stand by.",
-                "Locking down. I've got it from here, {operator}."
+                "Screen covered. Phone not locked."   // plain status: this is a cover, not a lock
             ))
             QuarkIntent.REST -> build(QuarkReflexPosture.IDLE, null, false, listOf(
                 "You've earned a stop. I can't order it - but I'd feel better if you took one.",
@@ -883,17 +939,24 @@ class QuarkParser(private val engine: QuantumStateEngine) {
     // right now" (first-run acquisition declined/offline, or the on-device brain errors mid-session).
     // Reuses the already-banked FALLBACK variants ("I'm running on script today...") rather than
     // inventing a new line inline — they already say exactly this, honestly, in her voice.
-    fun speakOfflineFallback() = engine.quarkSay("QUARK OFFLINE", false, library.respond(QuarkIntent.FALLBACK, slots()))
+    // With [question], the Operator's own words stand in the log instead of the notice.
+    fun speakOfflineFallback(question: String? = null) = engine.quarkSay(
+        question ?: "QUARK OFFLINE", question != null, library.respond(QuarkIntent.FALLBACK, slots())
+    )
 
     // ---------- command rail (six actions) ----------
     fun railStatusReport() = doStatus("STATUS REPORT", false)
     fun railEngageStealth() { engine.toggleStealthMode(); doStealth("ENGAGE STEALTH", false) }
     fun railCyclePhosphor() { engine.cyclePhosphorHue(); doPhosphor("CYCLE PHOSPHOR", false) }
-    fun railLightBeacon() { engine.toggleBeacon(); doBeacon("LIGHT BEACON", false) }
+    fun railLightBeacon() = doBeacon("LIGHT BEACON", false, null)
     fun railSaySomething() = engine.quarkSay("SAY SOMETHING", false, library.respond(QuarkIntent.SAY_SOMETHING, slots()))
     fun railTriggerWarn() = engine.quarkSay("TRIGGER WARN", false, library.respond(QuarkIntent.TRIGGER_WARN, slots()))
 
     // ---------- free text ----------
+    /** A plain order to the unit, which works the same whichever brain is loaded. */
+    fun isCommand(rawInput: String): Boolean =
+        !DistressCheck.matches(rawInput) && QuarkCommands.intentOf(rawInput) != null
+
     fun parseInput(rawInput: String) {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return
@@ -906,9 +969,12 @@ class QuarkParser(private val engine: QuantumStateEngine) {
 
         when (val intent = classify(lower)) {
             QuarkIntent.STATUS -> doStatus(trimmed, true)
-            QuarkIntent.STEALTH -> { engine.toggleStealthMode(); doStealth(trimmed, true) }
+            QuarkIntent.STEALTH -> {
+                if (QuarkCommands.direction(lower) != engine.masterState.value.environment.isStealthMode) engine.toggleStealthMode()
+                doStealth(trimmed, true)
+            }
             QuarkIntent.PHOSPHOR -> { applyNamedOrCyclePhosphor(lower); doPhosphor(trimmed, true) }
-            QuarkIntent.BEACON -> { engine.toggleBeacon(); doBeacon(trimmed, true) }
+            QuarkIntent.BEACON -> doBeacon(trimmed, true, QuarkCommands.direction(lower))
             QuarkIntent.LOCK -> { engine.executeCosmeticLockSequence(); engine.quarkSay(trimmed, true, library.respond(QuarkIntent.LOCK, slots())) }
             QuarkIntent.POWER -> engine.quarkSay(trimmed, true, library.respond(QuarkIntent.POWER, slots(), powerBand()))
             QuarkIntent.TEMP -> engine.quarkSay(trimmed, true, library.respond(QuarkIntent.TEMP, slots(), tempBand()))
@@ -921,6 +987,7 @@ class QuarkParser(private val engine: QuantumStateEngine) {
         val tokens = s.split(Regex("[^a-z]+")).filter { it.isNotBlank() }.toHashSet()
         fun has(vararg p: String) = p.any { s.contains(it) }
         fun word(vararg w: String) = w.any { it in tokens }
+        QuarkCommands.intentOf(s)?.let { if (!DistressCheck.matches(s)) return it }
         return when {
             // PRIORITY - genuine danger-to-self. Everyday weight falls through to HARBOR below.
             DistressCheck.matches(s) -> QuarkIntent.DISTRESS
@@ -972,8 +1039,18 @@ class QuarkParser(private val engine: QuantumStateEngine) {
     private fun doPhosphor(trigger: String, isUser: Boolean) =
         engine.quarkSay(trigger, isUser, library.respond(QuarkIntent.PHOSPHOR, slots()))
 
-    private fun doBeacon(trigger: String, isUser: Boolean) =
-        engine.quarkSay(trigger, isUser, library.respond(QuarkIntent.BEACON, slots(), if (engine.masterState.value.environment.isBeaconActive) "on" else "off"))
+    // The line waits for the lamp's answer, because it says what the lamp does.
+    private fun doBeacon(trigger: String, isUser: Boolean, on: Boolean?) =
+        engine.askBeacon(on) { askedOn ->
+            val mode = when (engine.masterState.value.environment.beacon) {
+                BeaconStatus.ON -> if (askedOn) "on" else "still_lit"
+                BeaconStatus.DARK, BeaconStatus.LIGHTING -> "off"
+                BeaconStatus.TAKEN -> "taken"
+                BeaconStatus.NO_FLASH -> "no_flash"
+                BeaconStatus.FAULT -> "fault"
+            }
+            engine.quarkSay(trigger, isUser, library.respond(QuarkIntent.BEACON, slots(), mode))
+        }
 
     // Typed phosphor: if a specific hue is named, set it directly; otherwise cycle.
     private fun applyNamedOrCyclePhosphor(lower: String) = when {

@@ -21,7 +21,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -34,6 +33,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
@@ -58,7 +58,7 @@ import com.quantumos.appshell.GlyphLabel
  * interaction shape only, no AI/network backend.
  *
  * SignalSensors owns the real platform listeners and is started/stopped by this Composable's own
- * lifecycle (DisposableEffect below) -- nothing runs while this screen is closed (zero idle poll,
+ * lifecycle (LifecycleStartEffect below) -- nothing runs while this screen is closed (zero idle poll,
  * acceptance §7). Permission gating uses Accompanist, same pattern as :audio's RECORD_AUDIO flow.
  */
 @OptIn(ExperimentalPermissionsApi::class)
@@ -86,9 +86,10 @@ fun SignalScreen(
     val permissionKey = permissionsState.permissions.joinToString { it.status.isGranted.toString() }
 
     val sensors = remember { SignalSensors(context, viewModel) }
-    DisposableEffect(permissionKey) {
+    // On screen only: Home leaves SIGNAL open behind it.
+    LifecycleStartEffect(permissionKey) {
         sensors.start()
-        onDispose { sensors.stop() }
+        onStopOrDispose { sensors.stop() }
     }
 
     Column(

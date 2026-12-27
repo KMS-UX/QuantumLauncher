@@ -15,9 +15,13 @@ import com.quantumos.appshell.QuantumStateRuntime
 import com.quantumos.appshell.SoundEngine
 import com.quantumos.core.BootLifecycleState
 import com.quantumos.core.DeploymentRegion
+import com.quantumos.core.DistressCheck
 import com.quantumos.core.QuantumStateEngine
 import com.quantumos.core.QuarkParser
 import com.quantumos.core.QuarkReflexPosture
+import com.quantumos.core.ScriptedResponse
+import com.quantumos.core.SoundCue
+import com.quantumos.core.SpokenLines
 import com.quantumos.quarkbrain.QuarkBrainProvider
 import com.quantumos.quarkbrain.QuarkOnDeviceBrain
 import com.quantumos.shell.ai.QuarkVoiceEngine
@@ -39,6 +43,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.quantumos.shell.ai.VoiceModelProvisioner
+import java.io.IOException
 
 /*
  * QuantumRuntime — the process-level home of the ONE QuantumStateEngine (M5).
@@ -108,6 +113,48 @@ object QuantumRuntime {
         appContext?.let { SettingsStore.saveKillSwitch(it, _killSwitchActive.value) }
     }
 
+    // ── Questions to QUARK ────────────────────────────────────────────────────────────────────
+    /** What the on-device model is thinking about now, or null. It takes one question at a time. */
+    private val _openQuestion = MutableStateFlow<String?>(null)
+    val openQuestion: StateFlow<String?> = _openQuestion.asStateFlow()
+
+    /**
+     * Everything the Operator types to QUARK. Words of danger and plain orders ("beacon off") go to
+     * the scripted side, which shows the help line and works the unit; the rest goes to the model.
+     * It runs here and not in the screen, so turning the phone loses neither question nor answer.
+     * False means she's still busy with the last one, and the text should stay where it is.
+     */
+    fun ask(input: String): Boolean {
+        val brain = onDeviceBrain()
+        if (_killSwitchActive.value || !brain.isLoaded || DistressCheck.matches(input) || parser.isCommand(input)) {
+            parser.parseInput(input)
+            return true
+        }
+        if (_openQuestion.value != null) return false
+        _openQuestion.value = input
+        appScope.launch {
+            try {
+                // SCAN holds for as long as she really thinks.
+                engine.dispatchQuarkReflex("ON_DEVICE_SCAN", QuarkReflexPosture.SCAN, "", SoundCue.CHIRP_SCAN)
+                val reply = brain.reply(input)
+                if (reply.startsWith("[ERR:")) {
+                    engine.appendSystemLog("QUARK_BRAIN: $reply")
+                    parser.speakOfflineFallback(input)
+                } else {
+                    engine.quarkSay(
+                        trigger = input, isUserInput = true,
+                        response = ScriptedResponse(
+                            intent = "ON_DEVICE", posture = QuarkReflexPosture.IDLE, text = reply, audio = null
+                        )
+                    )
+                }
+            } finally {
+                _openQuestion.value = null
+            }
+        }
+        return true
+    }
+
     // ── Voice (QUARK Brain Promotion §4 — production default; Phase 2a/2b built + hardware-confirmed
     // this pipeline already) ──────────────────────────────────────────────────────────────────
     // voiceEnabled now defaults ON — voice fires on real replies same as text, gated only by Stealth
@@ -122,9 +169,8 @@ object QuantumRuntime {
 
     // Which voice identity to build. QUARK_H2 is her locked, Fold-6-confirmed custom voice (Phase 2b
     // "VOICE LOCKED", closed 2026-07-04) — now the production default. PLACEHOLDER (Android TTS) is
-    // the automatic fallback buildVoiceEngine() already applies whenever the H2 sherpa-onnx model
-    // isn't present on this device yet (voice model acquisition is still a manual import — see
-    // BUILD_LOG judgment calls), so the voice loop never goes mute either way.
+    // the automatic fallback whenever QUARK-H2 is absent, held or fails to start, so the voice loop
+    // never goes mute either way.
     enum class VoiceIdentity { PLACEHOLDER, QUARK_H2 }
     private val _voiceIdentity = MutableStateFlow(VoiceIdentity.QUARK_H2)
     val voiceIdentity: StateFlow<VoiceIdentity> = _voiceIdentity.asStateFlow()
@@ -137,82 +183,111 @@ object QuantumRuntime {
         rebuildVoiceEngine()
     }
 
-    /** Build the engine for the current identity, falling back to the placeholder if unavailable. */
-    private fun buildVoiceEngine(ctx: Context): VoiceEngine {
-        val engine: VoiceEngine =
-            if (_voiceIdentity.value == VoiceIdentity.QUARK_H2 && SherpaKokoroVoiceEngine.isSupported(ctx))
-                SherpaKokoroVoiceEngine(ctx)
-            else
-                QuarkVoiceEngine(ctx)
-        trackVoiceDiagnostic(engine)
-        engine.warmUp()   // hide any cold cost inside the reactive beat
-        return engine
-    }
-
     /*
-     * Live one-line readout of the voice backend, for QUARK's debug panel.
-     *
-     * The panel's existing `MODEL: READY` row reads FILES ON DISK, not the running engine, so it
-     * says READY whether H2 loaded, silently failed to load, or was never selected — which is how
-     * "voice stopped working" survived a Fold 6 pass without a single on-screen clue. This row
-     * reports the engine that actually exists right now and, when it is down, why.
+     * Live one-line readout of the voice backend, for QUARK's panel and STATUS: which engine speaks
+     * right now, and behind " // " why it isn't QUARK-H2 when it should be. The MODEL row beside it
+     * reads files on disk, so it can say READY while nothing speaks.
      */
     private val _voiceDiagnostic = MutableStateFlow("NO ENGINE")
     val voiceDiagnostic: StateFlow<String> = _voiceDiagnostic.asStateFlow()
     private var voiceDiagnosticJob: Job? = null
 
-    private fun trackVoiceDiagnostic(ve: VoiceEngine) {
-        voiceDiagnosticJob?.cancel()   // one collector; a rebuilt engine replaces the old readout
+    /** The last start of QUARK-H2 ended the app, so it waits for the Operator ([retryVoice]). */
+    private val _voiceHeld = MutableStateFlow(false)
+    val voiceHeld: StateFlow<Boolean> = _voiceHeld.asStateFlow()
+
+    /** Build the engine for the current identity, or the placeholder with the reason it had to be. */
+    private fun startVoiceEngine(ctx: Context) {
+        voiceDiagnosticJob?.cancel()   // first, or the old engine's shutdown would read as a fault
+        _voiceEngine?.shutdown()
+        val wantsH2 = _voiceIdentity.value == VoiceIdentity.QUARK_H2
+        val held = wantsH2 && VoiceModelProvisioner.guard(ctx).held
+        _voiceHeld.value = held
+        val missing = if (wantsH2 && !held) VoiceModelProvisioner.status(ctx).missing else emptyList()
+        when {
+            !wantsH2 -> speakWith(QuarkVoiceEngine(ctx))
+            held -> speakWithPlaceholder(ctx, "VOICE HELD // LAST START STOPPED THE APP")
+            missing.isNotEmpty() ->
+                speakWithPlaceholder(ctx, "QUARK-H2 ABSENT // MISSING ${missing.take(3).joinToString(" ")}")
+            else -> speakWith(SherpaKokoroVoiceEngine(ctx)) { fault ->
+                // Files that look right and still don't start. She keeps a voice, and says which.
+                engine.appendSystemLog("VOICE: QUARK-H2 DOWN // $fault")
+                _voiceEngine?.shutdown()
+                _voiceHeld.value = VoiceModelProvisioner.guard(ctx).held
+                speakWithPlaceholder(ctx, "QUARK-H2 DOWN // $fault")
+            }
+        }
+    }
+
+    private fun speakWithPlaceholder(ctx: Context, reason: String) = speakWith(QuarkVoiceEngine(ctx), reason)
+
+    private fun speakWith(ve: VoiceEngine, note: String = "", onDown: ((fault: String) -> Unit)? = null) {
+        voiceDiagnosticJob?.cancel()
+        _voiceEngine = ve
+        val tail = if (note.isEmpty()) "" else " // $note"
         voiceDiagnosticJob = appScope.launch {
             ve.readyState.collect { st ->
+                val fault = ve.lastFault.ifBlank { "NO REASON REPORTED" }
                 _voiceDiagnostic.value = when (st) {
-                    VoiceReadyState.READY -> "${ve.engineLabel} · READY"
-                    VoiceReadyState.INITIALIZING -> "${ve.engineLabel} · LOADING"
-                    VoiceReadyState.UNAVAILABLE ->
-                        "${ve.engineLabel} · DOWN // ${ve.lastFault.ifBlank { "NO REASON REPORTED" }}"
+                    VoiceReadyState.READY -> "${ve.engineLabel} · READY$tail"
+                    VoiceReadyState.INITIALIZING -> "${ve.engineLabel} · LOADING$tail"
+                    VoiceReadyState.UNAVAILABLE -> "${ve.engineLabel} · DOWN // $fault$tail"
+                }
+                if (st == VoiceReadyState.UNAVAILABLE && onDown != null) {
+                    // From a new coroutine: the replacement cancels this one.
+                    appScope.launch { if (_voiceEngine === ve) onDown(fault) }
                 }
             }
         }
     }
 
     /**
-     * Rebuild the voice engine after a change (voice identity flip, model just provisioned).
-     * Builds — and so warms — the engine for the current identity immediately, regardless of
-     * whether voice is currently switched on: the Director's usual flow picks `VOICE-ID: QUARK-H2`
-     * a beat before flipping `VOICE: ON`, and the model-load cost is the single biggest chunk of
-     * the reported cold-start latency, so paying it as early as possible (while they're still
-     * poking at the debug menu) is what actually shrinks perceived latency — waiting for the ON
-     * toggle just relocates the same cost to the worst possible moment, right before the first
-     * line speaks. The observer (what makes speech audible) still only starts if voice is enabled.
+     * Rebuild the voice engine after a change (identity flip, model just imported, RETRY). It loads
+     * right away, whether or not voice is switched on, so that the cost is paid before the first
+     * line and not at it. The observer, which makes speech audible, starts only with voice on.
      */
     fun rebuildVoiceEngine() {
         val ctx = appContext ?: return
-        _voiceEngine?.shutdown()
-        _voiceEngine = buildVoiceEngine(ctx)
+        startVoiceEngine(ctx)
         if (_voiceEnabled.value) startVoiceObserver()
     }
 
-    // Status line for the QUARK-H2 model import (debug UI). Empty when idle.
+    /** The Operator's word to try a held voice again. */
+    fun retryVoice() {
+        val ctx = appContext ?: return
+        VoiceModelProvisioner.guard(ctx).release()
+        rebuildVoiceEngine()
+    }
+
+    // Status line for the QUARK-H2 model import. Empty when idle.
     private val _voiceModelStatus = MutableStateFlow("")
     val voiceModelStatus: StateFlow<String> = _voiceModelStatus.asStateFlow()
+    private var voiceImport: Job? = null
 
     /**
-     * Import a sherpa Kokoro model tarball (`*.tar.bz2`) the Operator picked, extract it on IO, and
-     * rebuild the engine so QUARK-H2 goes live. Failures are surfaced in [voiceModelStatus], never
-     * crash. See VoiceModelProvisioner / voice/quark-phase2b/HANDOFF.md.
+     * Import a sherpa Kokoro model tarball (`*.tar.bz2`) the Operator picked, on IO, and rebuild the
+     * engine so QUARK-H2 goes live. A failure is named in [voiceModelStatus] and leaves the voice
+     * that was there. See VoiceModelProvisioner / voice/quark-phase2b/HANDOFF.md.
      */
     fun importVoiceModel(context: Context, uri: Uri) {
-        appScope.launch {
-            _voiceModelStatus.value = "EXTRACTING…"
-            val ok = withContext(Dispatchers.IO) {
+        if (voiceImport?.isActive == true) return
+        val ctx = context.applicationContext
+        voiceImport = appScope.launch {
+            _voiceModelStatus.value = "EXTRACTING // PLEASE STANDBY"
+            val failure = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.use {
-                        VoiceModelProvisioner.importModelTarBz2(context, it)
-                    } ?: false
-                }.getOrDefault(false)
+                    val file = ctx.contentResolver.openInputStream(uri) ?: throw IOException("FILE DID NOT OPEN")
+                    file.use { VoiceModelProvisioner.importModelTarBz2(ctx, it) }
+                }.exceptionOrNull()
             }
-            _voiceModelStatus.value = if (ok) "MODEL READY" else "IMPORT FAILED"
-            if (ok) rebuildVoiceEngine()
+            if (failure == null) {
+                _voiceModelStatus.value = "MODEL READY"
+                VoiceModelProvisioner.guard(ctx).release()   // new files deserve a new try
+                rebuildVoiceEngine()
+            } else {
+                _voiceModelStatus.value = "IMPORT FAILED // ${VoiceModelProvisioner.reason(failure)}"
+                engine.appendSystemLog("VOICE: ${_voiceModelStatus.value}")
+            }
         }
     }
 
@@ -230,9 +305,7 @@ object QuantumRuntime {
     // voiceObserverStarted.
     private fun ensureVoiceEngineRunning() {
         val ctx = requireNotNull(appContext) { "QuantumRuntime.boot() must be called first" }
-        if (_voiceEngine == null) {
-            _voiceEngine = buildVoiceEngine(ctx)
-        }
+        if (_voiceEngine == null) startVoiceEngine(ctx)
         startVoiceObserver()
     }
 
@@ -262,13 +335,12 @@ object QuantumRuntime {
         if (voiceObserverStarted) return
         voiceObserverStarted = true
         appScope.launch {
-            var prevSize = engine.conversationLog.value.size   // skip entries already in the log
+            // By number, not by the log's size, which stops growing at its cap.
+            var spoken = engine.conversationLog.value.lastOrNull()?.seq ?: 0L   // skip what's already there
             engine.conversationLog.collect { log ->
-                if (log.size <= prevSize) { prevSize = log.size; return@collect }
-                val entry = log[prevSize]           // the one new entry (quarkSay adds one at a time)
-                prevSize = log.size
-
-                if (entry.showCrisisResource) return@collect    // safety rule — never speak crisis
+                val entry = SpokenLines.next(log, spoken)       // null for a crisis reply: never spoken
+                spoken = log.lastOrNull()?.seq ?: spoken
+                if (entry == null) return@collect
                 if (!_voiceEnabled.value) return@collect        // sub-toggle gate
                 if (engine.masterState.value.environment.isStealthMode) return@collect  // Stealth
 
@@ -362,6 +434,7 @@ object QuantumRuntime {
             engine.updateEnvironmentProfile { it.copy(activeHue = PhosphorHueRuntime.activeHue.value) }
         }
         startPhosphorHueObserver()
+        BeaconTorch(context, engine.beacon).start()
 
         startAudioPlayback()
 

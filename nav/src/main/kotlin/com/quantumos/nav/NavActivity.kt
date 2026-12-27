@@ -8,7 +8,6 @@ import androidx.activity.compose.setContent
 import com.quantumos.appshell.engageFieldUnitDisplay
 import com.quantumos.appshell.hideSystemBars
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -90,9 +90,9 @@ class NavActivity : ComponentActivity() {
                 }
             }
 
-            // Live GPS fixes -> VM, only while permission is held and the composition is present.
-            // Updates are removed onDispose to conserve battery (field-tool vitality discipline).
-            DisposableEffect(hasLocationPermission) {
+            // Live GPS fixes -> VM, only while permission is held and MAPS is on screen. Home leaves
+            // MAPS open behind it, and the GPS must not run for a map nobody sees.
+            LifecycleStartEffect(hasLocationPermission) {
                 var callback: LocationCallback? = null
                 if (hasLocationPermission &&
                     ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
@@ -111,7 +111,7 @@ class NavActivity : ComponentActivity() {
                         fused.requestLocationUpdates(request, callback, android.os.Looper.getMainLooper())
                     }
                 }
-                onDispose { callback?.let { fused.removeLocationUpdates(it) } }
+                onStopOrDispose { callback?.let { fused.removeLocationUpdates(it) } }
             }
 
             NavScreen(
