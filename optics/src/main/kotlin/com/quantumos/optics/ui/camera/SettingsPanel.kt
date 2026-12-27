@@ -24,7 +24,13 @@ import com.quantumos.appshell.QuantumToggle
 import com.quantumos.appshell.Fonts
 import com.quantumos.appshell.SteppedSlider
 import com.quantumos.appshell.QuantumButton
+import com.quantumos.appshell.ButtonEmphasis
+import com.quantumos.optics.capture.CamSettings
+import com.quantumos.optics.capture.PositionSource
+import com.google.accompanist.permissions.ExperimentalPermissionsApi
+import com.google.accompanist.permissions.rememberMultiplePermissionsState
 
+@OptIn(ExperimentalPermissionsApi::class)
 @Composable
 fun SettingsPanel(
     showSettingsPanel: Boolean,
@@ -32,23 +38,9 @@ fun SettingsPanel(
     themeColor: Color,
     colorName: String,
     onCycleColor: () -> Unit,
-    burnEnabled: Boolean,
-    onBurnEnabledChange: (Boolean) -> Unit,
-    telemetryHudEnabled: Boolean,
-    onTelemetryHudEnabledChange: (Boolean) -> Unit,
-    doubleExposureEnabled: Boolean,
-    onDoubleExposureEnabledChange: (Boolean) -> Unit,
-    goodOldTimesEnabled: Boolean,
-    onGoodOldTimesEnabledChange: (Boolean) -> Unit,
-    chemicalDevDelayEnabled: Boolean,
-    onChemicalDevDelayEnabledChange: (Boolean) -> Unit,
-    reticleStyle: ReticleStyle,
-    onReticleStyleChange: (ReticleStyle) -> Unit,
-    bracketAlpha: Float,
-    onBracketAlphaChange: (Float) -> Unit,
-    latitude: Double,
-    longitude: Double,
-    onCoordsChange: (Double, Double) -> Unit
+    settings: CamSettings,
+    edit: ((CamSettings) -> CamSettings) -> Unit,
+    positionAccess: Boolean
 ) {
         if (showSettingsPanel) {
             Box(
@@ -87,8 +79,8 @@ fun SettingsPanel(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column {
-                                Text("METADATA BURN imprints", color = themeColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                Text("Burns telemetry directly on saved frame", color = themeColor.copy(alpha = 0.6f), fontSize = 8.sp)
+                                Text("METADATA BURN IMPRINTS", color = themeColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text("Burns date, exposure and direction on the film version", color = themeColor.copy(alpha = 0.6f), fontSize = 8.sp)
                             }
                             // Was a Material Switch: a fully-rounded pill track with a thumb that SLIDES
                             // between ends -- rounded shape language AND interpolated motion, i.e. both
@@ -98,11 +90,11 @@ fun SettingsPanel(
                             // exactly one way of saying "this is on".
                             QuantumToggle(
                                 label = null,
-                                checked = burnEnabled,
+                                checked = settings.burn,
                                 color = themeColor,
                                 dimColor = themeColor.copy(alpha = 0.6f),
                                 font = Fonts.ChakraPetch,
-                                onCheckedChange = onBurnEnabledChange,
+                                onCheckedChange = { on -> edit { it.copy(burn = on) } },
                             )
                         }
 
@@ -118,11 +110,11 @@ fun SettingsPanel(
                             }
                             QuantumToggle(
                                 label = null,
-                                checked = telemetryHudEnabled,
+                                checked = settings.telemetryHud,
                                 color = themeColor,
                                 dimColor = themeColor.copy(alpha = 0.6f),
                                 font = Fonts.ChakraPetch,
-                                onCheckedChange = onTelemetryHudEnabledChange,
+                                onCheckedChange = { on -> edit { it.copy(telemetryHud = on) } },
                             )
                         }
 
@@ -138,11 +130,11 @@ fun SettingsPanel(
                             }
                             QuantumToggle(
                                 label = null,
-                                checked = doubleExposureEnabled,
+                                checked = settings.doubleExposure,
                                 color = themeColor,
                                 dimColor = themeColor.copy(alpha = 0.6f),
                                 font = Fonts.ChakraPetch,
-                                onCheckedChange = onDoubleExposureEnabledChange,
+                                onCheckedChange = { on -> edit { it.copy(doubleExposure = on) } },
                             )
                         }
 
@@ -158,11 +150,11 @@ fun SettingsPanel(
                             }
                             QuantumToggle(
                                 label = null,
-                                checked = goodOldTimesEnabled,
+                                checked = settings.goodOldTimes,
                                 color = themeColor,
                                 dimColor = themeColor.copy(alpha = 0.6f),
                                 font = Fonts.ChakraPetch,
-                                onCheckedChange = onGoodOldTimesEnabledChange,
+                                onCheckedChange = { on -> edit { it.copy(goodOldTimes = on) } },
                             )
                         }
 
@@ -178,11 +170,11 @@ fun SettingsPanel(
                             }
                             QuantumToggle(
                                 label = null,
-                                checked = chemicalDevDelayEnabled,
+                                checked = settings.developDelay,
                                 color = themeColor,
                                 dimColor = themeColor.copy(alpha = 0.6f),
                                 font = Fonts.ChakraPetch,
-                                onCheckedChange = onChemicalDevDelayEnabledChange,
+                                onCheckedChange = { on -> edit { it.copy(developDelay = on) } },
                             )
                         }
 
@@ -235,20 +227,15 @@ fun SettingsPanel(
                                 modifier = Modifier
                                     .border(1.dp, themeColor, CutCornerShape(2.dp))
                                     .clickable {
-                                        onReticleStyleChange(
-                                            when (reticleStyle) {
-                                                ReticleStyle.CORNERS -> ReticleStyle.CROSSHAIR
-                                                ReticleStyle.CROSSHAIR -> ReticleStyle.GRID
-                                                ReticleStyle.GRID -> ReticleStyle.MINIMAL
-                                                ReticleStyle.MINIMAL -> ReticleStyle.CORNERS
-                                            }
-                                        )
+                                        edit {
+                                            it.copy(reticle = ReticleStyle.entries[(it.reticle.ordinal + 1) % ReticleStyle.entries.size])
+                                        }
                                     }
                                     .padding(horizontal = 8.dp, vertical = 6.dp)
                                     .background(Phosphor.Crt)
                             ) {
                                 Text(
-                                    text = reticleStyle.name,
+                                    text = settings.reticle.name,
                                     color = themeColor,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
@@ -272,12 +259,12 @@ fun SettingsPanel(
                                 modifier = Modifier
                                     .border(1.dp, themeColor, CutCornerShape(2.dp))
                                     .clickable {
-                                        onBracketAlphaChange(if (bracketAlpha == 1f) 0.3f else if (bracketAlpha == 0.3f) 0.05f else 1f)
+                                        edit { it.copy(bracketAlpha = if (it.bracketAlpha == 1f) 0.3f else if (it.bracketAlpha == 0.3f) 0.05f else 1f) }
                                     }
                                     .padding(horizontal = 8.dp, vertical = 6.dp)
                                     .background(Phosphor.Crt)
                             ) {
-                                val blendLabel = when (bracketAlpha) {
+                                val blendLabel = when (settings.bracketAlpha) {
                                     1f -> "HI-VIS"
                                     0.3f -> "MID"
                                     else -> "AMBIENT"
@@ -293,56 +280,40 @@ fun SettingsPanel(
 
                         Divider(color = themeColor.copy(alpha = 0.3f), thickness = 1.dp)
 
-                        // 4. Manual Coords Adjusters
-                        Text("MANUAL COORDINATE OVERRIDE", color = themeColor, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Start))
-                        
+                        // 6. Position. Measured or absent: there is no way to type one in.
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Latitude
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("LATITUDE", color = themeColor.copy(alpha = 0.6f), fontSize = 7.sp)
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .border(1.dp, themeColor, CutCornerShape(2.dp))
-                                            .clickable { onCoordsChange(latitude - 0.01, longitude) },
-                                        contentAlignment = Alignment.Center
-                                    ) { Text("-", color = themeColor, fontSize = 12.sp) }
-                                    Text(String.format("%.2f°", latitude), color = themeColor, fontSize = 10.sp, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .border(1.dp, themeColor, CutCornerShape(2.dp))
-                                            .clickable { onCoordsChange(latitude + 0.01, longitude) },
-                                        contentAlignment = Alignment.Center
-                                    ) { Text("+", color = themeColor, fontSize = 12.sp) }
-                                }
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("POSITION STAMP", color = themeColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (positionAccess) "Logs the measured position, and burns it with the metadata. No fix, no line"
+                                    else "No access to the unit's position. Frames carry none",
+                                    color = themeColor.copy(alpha = 0.6f),
+                                    fontSize = 8.sp
+                                )
                             }
-
-                            // Longitude
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("LONGITUDE", color = themeColor.copy(alpha = 0.6f), fontSize = 7.sp)
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .border(1.dp, themeColor, CutCornerShape(2.dp))
-                                            .clickable { onCoordsChange(latitude, longitude - 0.01) },
-                                        contentAlignment = Alignment.Center
-                                    ) { Text("-", color = themeColor, fontSize = 12.sp) }
-                                    Text(String.format("%.2f°", longitude), color = themeColor, fontSize = 10.sp, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .border(1.dp, themeColor, CutCornerShape(2.dp))
-                                            .clickable { onCoordsChange(latitude, longitude + 0.01) },
-                                        contentAlignment = Alignment.Center
-                                    ) { Text("+", color = themeColor, fontSize = 12.sp) }
-                                }
-                            }
+                            QuantumToggle(
+                                label = null,
+                                checked = settings.stampPosition,
+                                color = themeColor,
+                                dimColor = themeColor.copy(alpha = 0.6f),
+                                font = Fonts.ChakraPetch,
+                                onCheckedChange = { on -> edit { it.copy(stampPosition = on) } },
+                            )
+                        }
+                        if (!positionAccess) {
+                            // CAM looks again when it comes back to the front, which Android's own
+                            // question makes it do.
+                            val access = rememberMultiplePermissionsState(PositionSource.ACCESS)
+                            QuantumButton(
+                                "GRANT POSITION ACCESS", themeColor, themeColor.copy(alpha = 0.6f),
+                                Fonts.ChakraPetch,
+                                emphasis = ButtonEmphasis.SECONDARY,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { access.launchMultiplePermissionRequest() }
                         }
 
                         Divider(color = themeColor.copy(alpha = 0.5f), thickness = 1.dp)

@@ -3,19 +3,11 @@ package com.quantumos.optics.ui.camera
 import com.quantumos.appshell.Phosphor
 
 import android.content.res.Configuration
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CaptureRequest
 import android.net.Uri
-import androidx.camera.camera2.interop.Camera2CameraControl
-import androidx.camera.camera2.interop.Camera2CameraInfo
-import androidx.camera.camera2.interop.CaptureRequestOptions
-import androidx.camera.camera2.interop.ExperimentalCamera2Interop
-import androidx.camera.core.CameraSelector
+import android.os.StatFs
+import androidx.camera.core.Camera
 import androidx.camera.core.ImageCapture
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -43,24 +35,36 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import com.quantumos.optics.SpoolDatabase
 import com.quantumos.optics.SpoolLog
+import com.quantumos.optics.CamScreen
+import com.quantumos.optics.CameraStatus
+import com.quantumos.optics.capture.CamMath
+import com.quantumos.optics.capture.CamSettings
 import com.quantumos.optics.capture.FilmProfile
+import com.quantumos.optics.capture.Fix
+import com.quantumos.optics.capture.Imprint
+import com.quantumos.optics.capture.PhotoNames
+import com.quantumos.optics.capture.Pointing
+import com.quantumos.optics.capture.PositionSource
+import com.quantumos.optics.capture.PositionText
 import com.quantumos.optics.ui.effects.crtPhosphorEffect
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberPermissionState
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import com.quantumos.appshell.Glyph
 import com.quantumos.appshell.GlyphLabel
 import com.quantumos.appshell.QuantumIcon
@@ -69,66 +73,27 @@ import androidx.compose.foundation.layout.offset
 import com.quantumos.appshell.SteppedSlider
 import com.quantumos.appshell.QuantumButton
 
-enum class DialMode(val label: String, val desc: String) {
-    EXP("EXP", "EXPOSURE PARAMETERS"),
-    AST("AST", "ASTRONOMICAL ALIGN"),
-    NAV("NAV", "GPS NAVIGATION"),
-    SYS("SYS", "SPOOL STORAGE")
-}
-
-enum class ReticleStyle {
-    CORNERS, CROSSHAIR, GRID, MINIMAL
-}
-
 @OptIn(ExperimentalPermissionsApi::class)
 @Composable
 fun ViewfinderFoundation(
     themeColor: Color,
-    themeColorDim: Color,
     colorName: String,
-    frameCounter: Int,
-    triggerShutterFlash: Boolean,
-    latestCapturedUri: Uri?,
-    onFlashComplete: () -> Unit,
-    onBindCamera: (ImageCapture) -> Unit,
+    settings: CamSettings,
+    edit: ((CamSettings) -> CamSettings) -> Unit,
+    screen: CamScreen,
+    nextFrame: Int,
+    latestPhoto: Uri?,
+    firstExposureWaiting: Boolean,
+    fix: Fix?,
+    pointing: Pointing?,
+    onSweepComplete: () -> Unit,
+    onCameraBound: (ImageCapture) -> Unit,
+    onCameraReleased: (ImageCapture?) -> Unit,
+    onCameraStatus: (CameraStatus) -> Unit,
     onCycleColor: () -> Unit,
-    activeFilmProfile: FilmProfile,
-    onFilmProfileChange: (FilmProfile) -> Unit,
-    burnEnabled: Boolean,
-    onBurnEnabledChange: (Boolean) -> Unit,
-    telemetryHudEnabled: Boolean,
-    onTelemetryHudEnabledChange: (Boolean) -> Unit,
-    showSettingsPanel: Boolean,
-    onShowSettingsPanelChange: (Boolean) -> Unit,
-    shutterSpeedMultiplier: Float,
-    onShutterSpeedMultiplierChange: (Float) -> Unit,
-    isoSensitivityValue: Int,
-    onIsoSensitivityValueChange: (Int) -> Unit,
-    latitude: Double,
-    longitude: Double,
-    onCoordsChange: (Double, Double) -> Unit,
-    altitude: Double,
-    onAltitudeChange: (Double) -> Unit,
-    heading: Float,
-    pitch: Float,
-    roll: Float,
-    doubleExposureEnabled: Boolean,
-    onDoubleExposureEnabledChange: (Boolean) -> Unit,
-    firstDoubleExposureUri: Uri?,
+    onOpenSettings: (Boolean) -> Unit,
     onDevelopLog: (SpoolLog) -> Unit,
-    goodOldTimesEnabled: Boolean,
-    onGoodOldTimesEnabledChange: (Boolean) -> Unit,
-    chemicalDevDelayEnabled: Boolean,
-    onChemicalDevDelayEnabledChange: (Boolean) -> Unit,
-    activeFocalLength: Int,
-    onFocalLengthChange: (Int) -> Unit,
-    activeFocusDistance: Float,
-    onFocusDistanceChange: (Float) -> Unit,
-    subjectDistance: Float,
-    useSensorForSubjectDistance: Boolean,
-    onUseSensorChange: (Boolean) -> Unit,
-    simulatedSubjectDistance: Float,
-    onSimulatedSubjectDistanceChange: (Float) -> Unit
+    onClearSpool: () -> Unit
 ) {
     val cameraPermissionState = rememberPermissionState(android.Manifest.permission.CAMERA)
 
@@ -141,51 +106,23 @@ fun ViewfinderFoundation(
         if (cameraPermissionState.status.isGranted) {
             CameraFeedAndDashboard(
                 themeColor = themeColor,
-                themeColorDim = themeColorDim,
                 colorName = colorName,
-                frameCounter = frameCounter,
-                triggerShutterFlash = triggerShutterFlash,
-                latestCapturedUri = latestCapturedUri,
-                onFlashComplete = onFlashComplete,
-                onBindCamera = onBindCamera,
+                settings = settings,
+                edit = edit,
+                screen = screen,
+                nextFrame = nextFrame,
+                latestPhoto = latestPhoto,
+                firstExposureWaiting = firstExposureWaiting,
+                fix = fix,
+                pointing = pointing,
+                onSweepComplete = onSweepComplete,
+                onCameraBound = onCameraBound,
+                onCameraReleased = onCameraReleased,
+                onCameraStatus = onCameraStatus,
                 onCycleColor = onCycleColor,
-                activeFilmProfile = activeFilmProfile,
-                onFilmProfileChange = onFilmProfileChange,
-                burnEnabled = burnEnabled,
-                onBurnEnabledChange = onBurnEnabledChange,
-                telemetryHudEnabled = telemetryHudEnabled,
-                onTelemetryHudEnabledChange = onTelemetryHudEnabledChange,
-                showSettingsPanel = showSettingsPanel,
-                onShowSettingsPanelChange = onShowSettingsPanelChange,
-                shutterSpeedMultiplier = shutterSpeedMultiplier,
-                onShutterSpeedMultiplierChange = onShutterSpeedMultiplierChange,
-                isoSensitivityValue = isoSensitivityValue,
-                onIsoSensitivityValueChange = onIsoSensitivityValueChange,
-                latitude = latitude,
-                longitude = longitude,
-                onCoordsChange = onCoordsChange,
-                altitude = altitude,
-                onAltitudeChange = onAltitudeChange,
-                heading = heading,
-                pitch = pitch,
-                roll = roll,
-                doubleExposureEnabled = doubleExposureEnabled,
-                onDoubleExposureEnabledChange = onDoubleExposureEnabledChange,
-                firstDoubleExposureUri = firstDoubleExposureUri,
+                onOpenSettings = onOpenSettings,
                 onDevelopLog = onDevelopLog,
-                goodOldTimesEnabled = goodOldTimesEnabled,
-                onGoodOldTimesEnabledChange = onGoodOldTimesEnabledChange,
-                chemicalDevDelayEnabled = chemicalDevDelayEnabled,
-                onChemicalDevDelayEnabledChange = onChemicalDevDelayEnabledChange,
-                activeFocalLength = activeFocalLength,
-                onFocalLengthChange = onFocalLengthChange,
-                activeFocusDistance = activeFocusDistance,
-                onFocusDistanceChange = onFocusDistanceChange,
-                subjectDistance = subjectDistance,
-                useSensorForSubjectDistance = useSensorForSubjectDistance,
-                onUseSensorChange = onUseSensorChange,
-                simulatedSubjectDistance = simulatedSubjectDistance,
-                onSimulatedSubjectDistanceChange = onSimulatedSubjectDistanceChange
+                onClearSpool = onClearSpool
             )
         } else {
             Column(
@@ -226,68 +163,38 @@ fun ViewfinderFoundation(
     }
 }
 
+/** The Operator's settings change through [edit], which works on the newest ones, never on a stale copy. */
 @Composable
 fun CameraFeedAndDashboard(
     themeColor: Color,
-    themeColorDim: Color,
     colorName: String,
-    frameCounter: Int,
-    triggerShutterFlash: Boolean,
-    latestCapturedUri: Uri?,
-    onFlashComplete: () -> Unit,
-    onBindCamera: (ImageCapture) -> Unit,
+    settings: CamSettings,
+    edit: ((CamSettings) -> CamSettings) -> Unit,
+    screen: CamScreen,
+    nextFrame: Int,
+    latestPhoto: Uri?,
+    firstExposureWaiting: Boolean,
+    fix: Fix?,
+    pointing: Pointing?,
+    onSweepComplete: () -> Unit,
+    onCameraBound: (ImageCapture) -> Unit,
+    onCameraReleased: (ImageCapture?) -> Unit,
+    onCameraStatus: (CameraStatus) -> Unit,
     onCycleColor: () -> Unit,
-    activeFilmProfile: FilmProfile,
-    onFilmProfileChange: (FilmProfile) -> Unit,
-    burnEnabled: Boolean,
-    onBurnEnabledChange: (Boolean) -> Unit,
-    telemetryHudEnabled: Boolean,
-    onTelemetryHudEnabledChange: (Boolean) -> Unit,
-    showSettingsPanel: Boolean,
-    onShowSettingsPanelChange: (Boolean) -> Unit,
-    shutterSpeedMultiplier: Float,
-    onShutterSpeedMultiplierChange: (Float) -> Unit,
-    isoSensitivityValue: Int,
-    onIsoSensitivityValueChange: (Int) -> Unit,
-    latitude: Double,
-    longitude: Double,
-    onCoordsChange: (Double, Double) -> Unit,
-    altitude: Double,
-    onAltitudeChange: (Double) -> Unit,
-    heading: Float,
-    pitch: Float,
-    roll: Float,
-    doubleExposureEnabled: Boolean,
-    onDoubleExposureEnabledChange: (Boolean) -> Unit,
-    firstDoubleExposureUri: Uri?,
+    onOpenSettings: (Boolean) -> Unit,
     onDevelopLog: (SpoolLog) -> Unit,
-    goodOldTimesEnabled: Boolean,
-    onGoodOldTimesEnabledChange: (Boolean) -> Unit,
-    chemicalDevDelayEnabled: Boolean,
-    onChemicalDevDelayEnabledChange: (Boolean) -> Unit,
-    activeFocalLength: Int,
-    onFocalLengthChange: (Int) -> Unit,
-    activeFocusDistance: Float,
-    onFocusDistanceChange: (Float) -> Unit,
-    subjectDistance: Float,
-    useSensorForSubjectDistance: Boolean,
-    onUseSensorChange: (Boolean) -> Unit,
-    simulatedSubjectDistance: Float,
-    onSimulatedSubjectDistanceChange: (Float) -> Unit
+    onClearSpool: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val coroutineScope = rememberCoroutineScope()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    var lastTapOffset by remember { mutableStateOf<Offset?>(null) }
-    var tapFeedbackVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(lastTapOffset) {
-        if (lastTapOffset != null) {
-            tapFeedbackVisible = true
+    var focusMark by remember { mutableStateOf<FocusMark?>(null) }
+    LaunchedEffect(focusMark) {
+        if (focusMark != null) {
             delay(2500)
-            tapFeedbackVisible = false
+            focusMark = null
         }
     }
 
@@ -308,51 +215,57 @@ fun CameraFeedAndDashboard(
         )
     }
 
-    val cameraProviderFuture = remember { ProcessCameraProvider.getInstance(context) }
-    var reticleStyle by remember { mutableStateOf(ReticleStyle.CORNERS) }
-    var bracketAlpha by remember { mutableStateOf(1f) }
-
     // Retrieve Spool Memory logs reactively from database
-    val spoolLogsState = remember {
+    val spoolLogs by remember {
         SpoolDatabase.getDatabase(context).spoolLogDao().getAllLogs()
     }.collectAsState(initial = emptyList())
-    val spoolLogs = spoolLogsState.value
-
-    // Astronomical alignment parameters
-    var siderealTimeH by remember { mutableStateOf(14) }
-    var siderealTimeM by remember { mutableStateOf(29) }
-    var siderealTimeS by remember { mutableStateOf(45) }
-    var declinationDeg by remember { mutableStateOf(-62) }
-    var declinationMin by remember { mutableStateOf(40) }
-    var activeConstellation by remember { mutableStateOf("ORION ALPHA RISING") }
 
     // Shutter curtain sweep animation state
     val shutterProgress = remember { androidx.compose.animation.core.Animatable(0f) }
 
-    // Rotary Dial Mode
-    var activeDialMode by remember { mutableStateOf(DialMode.EXP) }
+    val previewView = remember {
+        PreviewView(context).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
+    }
+    var camera by remember { mutableStateOf<Camera?>(null) }
+    var cameraAttempt by remember { mutableStateOf(0) }
+    CameraBinding(
+        previewView = previewView,
+        attempt = cameraAttempt,
+        onCamera = { camera = it },
+        onCaptureReady = onCameraBound,
+        onReleased = onCameraReleased,
+        onStatus = onCameraStatus
+    )
+    CameraControls(camera, settings)
 
-    // Active Camera instance for hardware adjustments
-    var activeCameraInstance by remember { mutableStateOf<androidx.camera.core.Camera?>(null) }
+    // The timers below run only while CAM is in front. Compose stops drawing behind another app,
+    // but not these.
 
     // Astro continuous rotation drive
     var astroRotation by remember { mutableStateOf(0f) }
-    LaunchedEffect(activeDialMode) {
-        if (activeDialMode == DialMode.AST) {
-            while (true) {
-                delay(16) // ~60fps smooth sweep
-                astroRotation = (astroRotation + 0.15f) % 360f
+    LaunchedEffect(settings.dial, lifecycleOwner) {
+        if (settings.dial == DialMode.AST) {
+            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    delay(16) // ~60fps smooth sweep
+                    astroRotation = (astroRotation + 0.15f) % 360f
+                }
             }
         }
     }
 
     // High ISO film grain noise seeds
     var grainSeed by remember { mutableStateOf(0f) }
-    LaunchedEffect(isoSensitivityValue) {
-        if (isoSensitivityValue > 100) {
-            while (true) {
-                delay(80) // 12.5 fps vintage grain flutter
-                grainSeed = Random.nextFloat()
+    LaunchedEffect(settings.filmIso, lifecycleOwner) {
+        if (settings.filmIso > 100) {
+            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    delay(80) // 12.5 fps vintage grain flutter
+                    grainSeed = Random.nextFloat()
+                }
             }
         }
     }
@@ -361,91 +274,33 @@ fun CameraFeedAndDashboard(
     // Stepped/discrete counter -- not a smooth per-frame animation -- so the
     // "motion" feeding the shader stays in the spirit of "static at rest".
     var crtShaderTime by remember { mutableStateOf(0f) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(120)
-            crtShaderTime += 0.15f
-        }
-    }
-
-    // Dynamic Viewfinder Optical Zoom ratio control based on selected focal length
-    LaunchedEffect(activeFocalLength, activeCameraInstance) {
-        val cam = activeCameraInstance
-        if (cam != null) {
-            val zoomRatio = when (activeFocalLength) {
-                35 -> 1.0f
-                50 -> 1.4f
-                90 -> 2.6f
-                else -> 1.4f
-            }
-            try {
-                cam.cameraControl.setZoomRatio(zoomRatio)
-            } catch (e: Exception) {
-                e.printStackTrace()
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(120)
+                crtShaderTime += 0.15f
             }
         }
     }
 
-    // Dynamic Hardware Exposure Compensation driver
-    LaunchedEffect(shutterSpeedMultiplier, activeCameraInstance) {
-        val cam = activeCameraInstance
-        if (cam != null) {
-            val index = when (shutterSpeedMultiplier) {
-                0.5f -> 2
-                1.0f -> 0
-                2.0f -> -2
-                4.0f -> -4
-                else -> 0
-            }
-            try {
-                cam.cameraControl.setExposureCompensationIndex(index)
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
-    }
-
-    // Dynamic Hardware Manual Focus control
-    @OptIn(ExperimentalCamera2Interop::class)
-    LaunchedEffect(activeFocusDistance, activeCameraInstance) {
-        val cam = activeCameraInstance
-        if (cam != null) {
-            try {
-                val camera2CameraInfo = Camera2CameraInfo.from(cam.cameraInfo)
-                val minFocusDistance = camera2CameraInfo.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0.0f
-                
-                if (minFocusDistance > 0.0f) {
-                    val camera2CameraControl = Camera2CameraControl.from(cam.cameraControl)
-                    
-                    // Diopter is reciprocal of distance in meters. 
-                    // If near infinity (>= 9.9f), set diopters to 0f for exact infinity.
-                    val targetDiopters = if (activeFocusDistance >= 9.9f) {
-                        0.0f
-                    } else {
-                        (1.0f / activeFocusDistance).coerceIn(0.0f, minFocusDistance)
-                    }
-                    
-                    val builder = CaptureRequestOptions.Builder()
-                    // Set focus mode to manual (OFF)
-                    builder.setCaptureRequestOption(
-                        CaptureRequest.CONTROL_AF_MODE,
-                        CaptureRequest.CONTROL_AF_MODE_OFF
-                    )
-                    // Set the lens focus distance in diopters
-                    builder.setCaptureRequestOption(
-                        CaptureRequest.LENS_FOCUS_DISTANCE,
-                        targetDiopters
-                    )
-                    camera2CameraControl.captureRequestOptions = builder.build()
+    // One tick a second for the sidereal clock and the age of the position fix.
+    var nowEpochMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var nowBootMs by remember { mutableStateOf(PositionSource.nowMs()) }
+    LaunchedEffect(settings.dial, lifecycleOwner) {
+        if (settings.dial == DialMode.AST || settings.dial == DialMode.NAV) {
+            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    nowEpochMs = System.currentTimeMillis()
+                    nowBootMs = PositionSource.nowMs()
+                    delay(1000)
                 }
-            } catch (e: Exception) {
-                e.printStackTrace()
             }
         }
     }
+    val currentFix = fix?.takeIf { it.isCurrent(nowBootMs) }
 
-    LaunchedEffect(triggerShutterFlash) {
-        if (triggerShutterFlash) {
+    LaunchedEffect(screen.sweep) {
+        if (screen.sweep) {
             shutterProgress.snapTo(0f)
             shutterProgress.animateTo(
                 targetValue = 2f,
@@ -455,36 +310,7 @@ fun CameraFeedAndDashboard(
                 )
             )
             shutterProgress.snapTo(0f)
-            onFlashComplete()
-        }
-    }
-
-    // Astro / Sidereal clocks loop
-    LaunchedEffect(Unit) {
-        val constellations = listOf(
-            "ORION ALPHA RISING", 
-            "CYGNUS SECTOR NE", 
-            "TAURUS EYE TRANSIT", 
-            "SCORPIUS APEX LOCK", 
-            "PLEIADES INTEGRITY", 
-            "URSA MINOR ZENITH", 
-            "CENTAURI BEACON CLAMP"
-        )
-        while (true) {
-            delay(1000)
-            siderealTimeS += 1
-            if (siderealTimeS >= 60) {
-                siderealTimeS = 0
-                siderealTimeM += 1
-                if (siderealTimeM >= 60) {
-                    siderealTimeM = 0
-                    siderealTimeH = (siderealTimeH + 1) % 24
-                }
-            }
-            if (Random.nextFloat() < 0.15f) {
-                activeConstellation = constellations.random()
-            }
-            declinationMin = (declinationMin + (Random.nextInt(-1, 2))) % 60
+            onSweepComplete()
         }
     }
 
@@ -492,17 +318,25 @@ fun CameraFeedAndDashboard(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
+                // A tap focuses the real lens. It has nothing to do with the defocus effect.
                 detectTapGestures { offset ->
-                    onUseSensorChange(false)
-                    val relativeY = offset.y / size.height
-                    val tappedDist = ((1.0f - relativeY) * 9.3f + 0.7f).coerceIn(0.7f, 10.0f)
-                    onSimulatedSubjectDistanceChange(tappedDist)
-                    lastTapOffset = offset
+                    val target = camera
+                    if (target != null) {
+                        edit { it.copy(manualFocus = false) }
+                        focusMark = FocusMark(offset, LensState.SEEKING)
+                        focusAt(context, target, previewView, offset.x, offset.y) { found ->
+                            // Only if the ring is still for this tap.
+                            if (focusMark?.at == offset) {
+                                focusMark = FocusMark(offset, if (found) LensState.LOCKED else LensState.MISSED)
+                            }
+                        }
+                    }
                 }
             }
     ) {
-        val liveFocusError = Math.abs(activeFocusDistance - subjectDistance)
-        val liveBlurRadius = (liveFocusError * 6.0f).coerceIn(0f, 25f)
+        // 0, and so perfectly sharp, unless the Operator has the defocus effect on.
+        val defocusError = CamMath.defocusError(settings, pointing?.pitch)
+        val liveBlurRadius = (defocusError * 6.0f).coerceIn(0f, 25f)
 
         // Camera Viewfinder Stream with active Film Simulation Filter
         Box(
@@ -510,7 +344,7 @@ fun CameraFeedAndDashboard(
                 .fillMaxSize()
                 .blur(if (liveBlurRadius > 0.1f) liveBlurRadius.dp else 0.dp)
                 .drawWithContent {
-                    val matrix = if (activeFilmProfile == FilmProfile.BW_TRI_X) {
+                    val matrix = if (settings.film == FilmProfile.BW_TRI_X) {
                         androidx.compose.ui.graphics.ColorMatrix(monoValues)
                     } else {
                         androidx.compose.ui.graphics.ColorMatrix(colorValues)
@@ -527,94 +361,53 @@ fun CameraFeedAndDashboard(
                 .crtPhosphorEffect(themeColor = themeColor, time = crtShaderTime)
         ) {
             AndroidView(
-                factory = { ctx ->
-                    val previewView = PreviewView(ctx).apply {
-                        scaleType = PreviewView.ScaleType.FILL_CENTER
-                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                    }
-                    val executor = ContextCompat.getMainExecutor(ctx)
-                    cameraProviderFuture.addListener({
-                        val cameraProvider = cameraProviderFuture.get()
-                        val preview = Preview.Builder().build().also {
-                            it.setSurfaceProvider(previewView.surfaceProvider)
-                        }
-                        val imageCapture = ImageCapture.Builder()
-                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                            .build()
-                        
-                        onBindCamera(imageCapture)
-                        
-                        val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
-                        try {
-                            cameraProvider.unbindAll()
-                            val camera = cameraProvider.bindToLifecycle(
-                                lifecycleOwner,
-                                cameraSelector,
-                                preview,
-                                imageCapture
-                            )
-                            activeCameraInstance = camera
-                        } catch (e: Exception) {
-                            e.printStackTrace()
-                        }
-                    }, executor)
-                    previewView
-                },
+                factory = { previewView },
                 modifier = Modifier.fillMaxSize()
             )
         }
 
         // Custom reticle
         ReticleOverlay(
-            style = reticleStyle,
+            style = settings.reticle,
             themeColor = themeColor,
-            bracketAlpha = bracketAlpha,
-            dialMode = activeDialMode,
+            bracketAlpha = settings.bracketAlpha,
+            dialMode = settings.dial,
             astroRotation = astroRotation,
-            isoSensitivityValue = isoSensitivityValue,
+            isoSensitivityValue = settings.filmIso,
             grainSeed = grainSeed,
-            heading = heading,
-            pitch = pitch,
-            roll = roll,
-            telemetryHudEnabled = telemetryHudEnabled,
-            activeFocalLength = activeFocalLength,
-            activeFocusDistance = activeFocusDistance,
-            subjectDistance = subjectDistance
+            pointing = pointing,
+            telemetryHudEnabled = settings.telemetryHud,
+            activeFocalLength = settings.focalLength,
+            defocusShift = if (settings.defocusFx) defocusError else null
         )
 
-        // Pulser target overlay for viewfinder tap
-        if (tapFeedbackVisible && lastTapOffset != null) {
-            val offset = lastTapOffset!!
+        CameraConditionCard(screen.camera, themeColor, Modifier.align(Alignment.Center)) { cameraAttempt++ }
+
+        // The ring marks where the lens was sent, and says what came of it.
+        focusMark?.let { mark ->
+            val density = androidx.compose.ui.platform.LocalDensity.current.density
             Box(
                 modifier = Modifier
-                    .offset(
-                        x = (offset.x / androidx.compose.ui.platform.LocalDensity.current.density).dp - 28.dp,
-                        y = (offset.y / androidx.compose.ui.platform.LocalDensity.current.density).dp - 28.dp
-                    )
+                    .offset(x = (mark.at.x / density).dp - 28.dp, y = (mark.at.y / density).dp - 28.dp)
                     .size(56.dp)
-                    .border(1.dp, themeColor, androidx.compose.foundation.shape.CircleShape),
+                    .border(
+                        1.dp,
+                        if (mark.state == LensState.LOCKED) themeColor else themeColor.copy(alpha = 0.5f),
+                        CircleShape
+                    ),
                 contentAlignment = Alignment.Center
             ) {
-                /*
-                 * The reading sits INSIDE the ring (Fold 6, Director call).
-                 *
-                 * It used to hang below the reticle on an opaque CRT plate, and that plate is the
-                 * "black square block" flagged on device: it is a filled rectangle dropped over the
-                 * live viewfinder at exactly the moment the Operator is looking at what they just
-                 * tapped, so it occluded the subject being ranged. There is also no reason for a
-                 * rangefinder to print anything outside its own reticle.
-                 *
-                 * No fill, no centre dot: the ring's own centre is the tap point, and the figure
-                 * reads against the viewfinder because it is phosphor on a scene the CRT treatment
-                 * has already darkened. The word TARGET is dropped -- a ranging reticle with a
-                 * distance in it does not need to announce that it is one, and the house voice is
-                 * terse. Ring grew 48 -> 56dp so the figure has room without crowding the border.
-                 */
+                // Inside the ring and with no fill (Fold 6, Director call): a plate here would cover
+                // the very subject the Operator just tapped.
                 Text(
-                    text = "${String.format("%.1f", simulatedSubjectDistance)}m",
+                    text = when (mark.state) {
+                        LensState.SEEKING -> "AF"
+                        LensState.LOCKED -> "LOCK"
+                        LensState.MISSED -> "NO LOCK"
+                    },
                     color = themeColor,
-                    fontSize = 11.sp,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    fontSize = if (mark.state == LensState.MISSED) 9.sp else 11.sp,
+                    fontWeight = FontWeight.Bold,
                 )
             }
         }
@@ -652,6 +445,7 @@ fun CameraFeedAndDashboard(
                 modifier = firstConsoleModifier
                     .background(Phosphor.Crt.copy(alpha = 0.85f))
                     .border(1.dp, themeColor.copy(alpha = 0.6f), CutCornerShape(4.dp))
+                    .keepsTaps()
                     .padding(12.dp)
             ) {
                 Column {
@@ -664,68 +458,69 @@ fun CameraFeedAndDashboard(
                             color = themeColor.copy(alpha = 0.6f),
                             fontSize = 9.sp
                         )
-                        Text("REACTOR STABLE", color = themeColor, fontSize = 9.sp)
+                        Text(
+                            if (settings.manualFocus) "MANUAL FOCUS" else "AUTOFOCUS",
+                            color = themeColor,
+                            fontSize = 9.sp
+                        )
                     }
+                    // Standing conditions the next photo will carry.
+                    if (settings.defocusFx) Text(Imprint.DEFOCUS_LABEL, color = themeColor, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    if (settings.doubleExposure) Text(
+                        if (firstExposureWaiting) "DOUBLE EXPOSURE // 1 OF 2 HELD" else "DOUBLE EXPOSURE // 0 OF 2",
+                        color = themeColor,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
-                    
-                    when (activeDialMode) {
+
+                    when (settings.dial) {
+                        // The camera sets its own shutter, ISO and aperture. These are what it wrote
+                        // into the last photo, never a guess about the next one.
                         DialMode.EXP -> {
+                            val last = spoolLogs.firstOrNull { it.exposureMeasured }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Column {
-                                    Text("SHUTTER SPEED", color = themeColor.copy(alpha = 0.6f), fontSize = 8.sp)
-                                    val calculatedShutter = when (shutterSpeedMultiplier) {
-                                        0.5f -> "1/60"
-                                        1.0f -> "1/125"
-                                        2.0f -> "1/250"
-                                        4.0f -> "1/500"
-                                        else -> "1/125"
-                                    }
-                                    Text(calculatedShutter, color = themeColor, fontSize = 16.sp, style = MaterialTheme.typography.bodyLarge)
-                                }
-                                Column {
-                                    Text("APERTURE", color = themeColor.copy(alpha = 0.6f), fontSize = 8.sp)
-                                    Text("f/5.6 FIXED", color = themeColor, fontSize = 16.sp, style = MaterialTheme.typography.bodyLarge)
-                                }
-                                Column {
-                                    Text("LIGHT METER", color = themeColor.copy(alpha = 0.6f), fontSize = 8.sp)
-                                    Text("+0.3 EV", color = themeColor, fontSize = 16.sp, style = MaterialTheme.typography.bodyLarge)
-                                }
+                                Readout("LAST SHUTTER", last?.shutterSpeed?.ifEmpty { null } ?: "--", themeColor, 16.sp)
+                                Readout("LAST APERTURE", last?.aperture?.ifEmpty { null } ?: "--", themeColor, 16.sp)
+                                Readout("LAST ISO", last?.iso?.takeIf { it > 0 }?.toString() ?: "--", themeColor, 16.sp)
                             }
                         }
                         DialMode.AST -> {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Column {
-                                    Text("CONSTELLATION TARGET", color = themeColor.copy(alpha = 0.6f), fontSize = 8.sp)
-                                    Text(activeConstellation, color = themeColor, fontSize = 13.sp, style = MaterialTheme.typography.bodyLarge)
-                                }
-                                Column {
-                                    Text("DECLINATION", color = themeColor.copy(alpha = 0.6f), fontSize = 8.sp)
-                                    Text(String.format("DEC %02d° %02d'", declinationDeg, Math.abs(declinationMin)), color = themeColor, fontSize = 13.sp, style = MaterialTheme.typography.bodyLarge)
-                                }
+                                Readout("CAMERA HEADING (MAG)", pointing?.let { Pointing.headingText(it.heading) } ?: "NO SENSOR", themeColor, 13.sp)
+                                Readout("ELEVATION", pointing?.let { String.format(Locale.US, "%+.0f°", it.pitch) } ?: "NO SENSOR", themeColor, 13.sp)
                             }
                         }
                         DialMode.NAV -> {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Column {
-                                    Text("COORDINATES", color = themeColor.copy(alpha = 0.6f), fontSize = 8.sp)
-                                    Text(String.format("%.4f°N, %.4f°E", latitude, longitude), color = themeColor, fontSize = 14.sp, style = MaterialTheme.typography.bodyLarge)
-                                }
-                                Column {
-                                    Text("ALTITUDE", color = themeColor.copy(alpha = 0.6f), fontSize = 8.sp)
-                                    Text(String.format("%.1f M", altitude), color = themeColor, fontSize = 14.sp, style = MaterialTheme.typography.bodyLarge)
-                                }
+                                Readout(
+                                    "COORDINATES",
+                                    when {
+                                        currentFix != null ->
+                                            PositionText.latitude(currentFix.latitude, currentFix.accuracyM) + " " +
+                                                PositionText.longitude(currentFix.longitude, currentFix.accuracyM)
+                                        screen.positionAccess -> "NO FIX"
+                                        else -> "NO ACCESS // SEE SETT"
+                                    },
+                                    themeColor, 14.sp
+                                )
+                                Readout(
+                                    "ALTITUDE (MSL)",
+                                    currentFix?.altitudeM?.let { String.format(Locale.US, "%.0f M", it) } ?: "--",
+                                    themeColor, 14.sp
+                                )
                             }
                         }
                         DialMode.SYS -> {
+                            val freePercent = remember(spoolLogs.size) {
+                                runCatching {
+                                    val storage = StatFs(context.filesDir.path)
+                                    (storage.availableBytes * 100 / storage.totalBytes).toInt()
+                                }.getOrNull()
+                            }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Column {
-                                    Text("SPOOL RADIATION CORE", color = themeColor.copy(alpha = 0.6f), fontSize = 8.sp)
-                                    Text(String.format("EXP %03d / 036", frameCounter), color = themeColor, fontSize = 15.sp, style = MaterialTheme.typography.bodyLarge)
-                                }
-                                Column {
-                                    Text("SPOOL DECAY CORE", color = themeColor.copy(alpha = 0.6f), fontSize = 8.sp)
-                                    Text("98.4% AVAILABLE", color = themeColor, fontSize = 15.sp, style = MaterialTheme.typography.bodyLarge)
-                                }
+                                Readout("NEXT FRAME", String.format(Locale.US, "EXP %03d", nextFrame), themeColor, 15.sp)
+                                Readout("UNIT STORAGE FREE", freePercent?.let { "$it%" } ?: "--", themeColor, 15.sp)
                             }
                         }
                     }
@@ -744,10 +539,9 @@ fun CameraFeedAndDashboard(
             Box(modifier = secondConsoleModifier) {
             ModeDialBehindConsole(
                 themeColor = themeColor,
-                activeDialMode = activeDialMode,
+                activeDialMode = settings.dial,
                 onCycle = {
-                    val modes = DialMode.values()
-                    activeDialMode = modes[(activeDialMode.ordinal + 1) % modes.size]
+                    edit { it.copy(dial = DialMode.entries[(it.dial.ordinal + 1) % DialMode.entries.size]) }
                 },
                 modifier = Modifier.align(Alignment.TopEnd)
             )
@@ -756,6 +550,7 @@ fun CameraFeedAndDashboard(
                     .fillMaxWidth()
                     .background(Phosphor.Crt.copy(alpha = 0.85f))
                     .border(1.dp, themeColor.copy(alpha = 0.6f), CutCornerShape(4.dp))
+                    .keepsTaps()
                     .padding(12.dp)
             ) {
                 Column {
@@ -773,16 +568,16 @@ fun CameraFeedAndDashboard(
                     }
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    when (activeDialMode) {
+                    when (settings.dial) {
                         DialMode.EXP -> {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                // Row 1: SENSOR ISO
+                                // Row 1: FILM ISO -- grain only; the sensor picks its own ISO
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        "SENSOR ISO",
+                                        "FILM GRAIN ISO",
                                         color = themeColor.copy(alpha = 0.6f),
                                         fontSize = 8.sp,
                                         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
@@ -792,19 +587,19 @@ fun CameraFeedAndDashboard(
                                         modifier = Modifier.weight(1f),
                                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        listOf(100, 200, 400, 800).forEach { iso ->
+                                        CamSettings.FILM_ISO.forEach { iso ->
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .background(if (isoSensitivityValue == iso) themeColor else Color.Transparent)
+                                                    .background(if (settings.filmIso == iso) themeColor else Color.Transparent)
                                                     .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
-                                                    .clickable { onIsoSensitivityValueChange(iso) }
+                                                    .clickable { edit { it.copy(filmIso = iso) } }
                                                     .padding(vertical = 4.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
                                                     iso.toString(),
-                                                    color = if (isoSensitivityValue == iso) Phosphor.Crt else themeColor,
+                                                    color = if (settings.filmIso == iso) Phosphor.Crt else themeColor,
                                                     fontSize = 7.5.sp,
                                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                                                 )
@@ -813,13 +608,13 @@ fun CameraFeedAndDashboard(
                                     }
                                 }
 
-                                // Row 2: SHUTTER PRESET SPEED
+                                // Row 2: EXPOSURE COMPENSATION, in real stops
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        "SHUTTER",
+                                        "EXPOSURE",
                                         color = themeColor.copy(alpha = 0.6f),
                                         fontSize = 8.sp,
                                         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
@@ -829,25 +624,20 @@ fun CameraFeedAndDashboard(
                                         modifier = Modifier.weight(1f),
                                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        listOf(0.5f, 1.0f, 2.0f, 4.0f).forEach { speed ->
-                                            val display = when (speed) {
-                                                0.5f -> "1/60"
-                                                1.0f -> "1/125"
-                                                2.0f -> "1/250"
-                                                else -> "1/500"
-                                            }
+                                        CamSettings.EXPOSURE_STOPS.forEach { stops ->
+                                            val display = CamMath.stopsText(stops)
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .background(if (shutterSpeedMultiplier == speed) themeColor else Color.Transparent)
+                                                    .background(if (settings.exposureStops == stops) themeColor else Color.Transparent)
                                                     .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
-                                                    .clickable { onShutterSpeedMultiplierChange(speed) }
+                                                    .clickable { edit { it.copy(exposureStops = stops) } }
                                                     .padding(vertical = 4.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
                                                     display,
-                                                    color = if (shutterSpeedMultiplier == speed) Phosphor.Crt else themeColor,
+                                                    color = if (settings.exposureStops == stops) Phosphor.Crt else themeColor,
                                                     fontSize = 7.5.sp,
                                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                                                 )
@@ -880,15 +670,15 @@ fun CameraFeedAndDashboard(
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .background(if (activeFilmProfile == profile) themeColor else Color.Transparent)
+                                                    .background(if (settings.film == profile) themeColor else Color.Transparent)
                                                     .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
-                                                    .clickable { onFilmProfileChange(profile) }
+                                                    .clickable { edit { it.copy(film = profile) } }
                                                     .padding(vertical = 4.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
                                                     shortLabel,
-                                                    color = if (activeFilmProfile == profile) Phosphor.Crt else themeColor,
+                                                    color = if (settings.film == profile) Phosphor.Crt else themeColor,
                                                     fontSize = 7.5.sp,
                                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                                                 )
@@ -915,19 +705,19 @@ fun CameraFeedAndDashboard(
                                         modifier = Modifier.weight(1f),
                                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        listOf(35, 50, 90).forEach { fl ->
+                                        CamSettings.FOCAL_LENGTHS.forEach { fl ->
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .background(if (activeFocalLength == fl) themeColor else Color.Transparent)
+                                                    .background(if (settings.focalLength == fl) themeColor else Color.Transparent)
                                                     .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
-                                                    .clickable { onFocalLengthChange(fl) }
+                                                    .clickable { edit { it.copy(focalLength = fl) } }
                                                     .padding(vertical = 4.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
                                                     "${fl}mm",
-                                                    color = if (activeFocalLength == fl) Phosphor.Crt else themeColor,
+                                                    color = if (settings.focalLength == fl) Phosphor.Crt else themeColor,
                                                     fontSize = 7.5.sp,
                                                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                                                 )
@@ -938,7 +728,7 @@ fun CameraFeedAndDashboard(
 
                                 Spacer(modifier = Modifier.height(8.dp))
 
-                                // Row 5: MANUAL RANGEFINDER FOCUS DIAL
+                                // Row 5: RANGEFINDER -- the real lens: autofocus, or held at a distance
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
@@ -954,6 +744,17 @@ fun CameraFeedAndDashboard(
                                         modifier = Modifier.weight(1f),
                                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .background(if (!settings.manualFocus) themeColor else Color.Transparent)
+                                                .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
+                                                .clickable { edit { it.copy(manualFocus = false) } }
+                                                .padding(vertical = 4.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            ScaleTile(glyph = null, label = "AUTO", tint = if (!settings.manualFocus) Phosphor.Crt else themeColor)
+                                        }
                                         listOf(0.7f, 1.2f, 2.0f, 5.0f, 10.0f).forEach { fd ->
                                             // "∞" was a bare Unicode character resolved by font
                                             // fallback. It is a drawn glyph now -- see ScaleTile.
@@ -970,13 +771,13 @@ fun CameraFeedAndDashboard(
                                             // `glyph` put it on the row above the value and gave
                                             // this tile a shape none of its siblings had.
                                             val glyph: Glyph? = null
-                                            val isSelected = Math.abs(activeFocusDistance - fd) < 0.05f
+                                            val isSelected = settings.manualFocus && Math.abs(settings.focusDistance - fd) < 0.05f
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .background(if (isSelected) themeColor else Color.Transparent)
                                                     .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
-                                                    .clickable { onFocusDistanceChange(fd) }
+                                                    .clickable { edit { it.copy(manualFocus = true, focusDistance = fd) } }
                                                     .padding(vertical = 4.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
@@ -1009,9 +810,12 @@ fun CameraFeedAndDashboard(
                                     // thumb). The FOCUS RING especially wants stepped detents -- a
                                     // focus ring on a real body clicks; it does not glide.
                                     SteppedSlider(
-                                        value = (activeFocusDistance - 0.7f) / (10.0f - 0.7f),
-                                        onValueChange = { onFocusDistanceChange(0.7f + it * (10.0f - 0.7f)) },
-                                        color = themeColor,
+                                        value = (settings.focusDistance - 0.7f) / (10.0f - 0.7f),
+                                        onValueChange = { turned ->
+                                            edit { it.copy(manualFocus = true, focusDistance = 0.7f + turned * (10.0f - 0.7f)) }
+                                        },
+                                        // Dim in autofocus: the ring isn't what the lens is following.
+                                        color = if (settings.manualFocus) themeColor else themeColor.copy(alpha = 0.35f),
                                         dimColor = themeColor.copy(alpha = 0.25f),
                                         segments = 24,
                                         modifier = Modifier.weight(1f),
@@ -1020,13 +824,14 @@ fun CameraFeedAndDashboard(
 
                                 Spacer(modifier = Modifier.height(8.dp))
 
-                                // Row 6: SUBJECT DISTANCE CONTROL
+                                // Row 6: DEFOCUS FX -- a simulated blur, off unless chosen here. The distance is
+                                // where the effect pretends the subject is, against the focus ring's.
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        "SUBJECT DIST",
+                                        "DEFOCUS FX",
                                         color = themeColor.copy(alpha = 0.6f),
                                         fontSize = 8.sp,
                                         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
@@ -1036,6 +841,17 @@ fun CameraFeedAndDashboard(
                                         modifier = Modifier.weight(1f),
                                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .background(if (!settings.defocusFx) themeColor else Color.Transparent)
+                                                .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
+                                                .clickable { edit { it.copy(defocusFx = false) } }
+                                                .padding(vertical = 4.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            ScaleTile(glyph = Glyph.Close, label = "OFF", tint = if (!settings.defocusFx) Phosphor.Crt else themeColor)
+                                        }
                                         listOf(0.7f, 1.5f, 3.5f, 10.0f).forEach { sd ->
                                             // These four were COLOUR EMOJI -- cherry blossom, bust
                                             // in silhouette, bicyclist, snow-capped mountain -- i.e.
@@ -1060,15 +876,15 @@ fun CameraFeedAndDashboard(
                                                 3.5f -> Glyph.FocusMid
                                                 else -> Glyph.FocusLandscape
                                             }
-                                            val isSelected = !useSensorForSubjectDistance && Math.abs(simulatedSubjectDistance - sd) < 0.1f
+                                            val isSelected = settings.defocusFx && !settings.fxFromTilt &&
+                                                Math.abs(settings.fxSubjectDistance - sd) < 0.1f
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .background(if (isSelected) themeColor else Color.Transparent)
                                                     .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
-                                                    .clickable { 
-                                                        onUseSensorChange(false)
-                                                        onSimulatedSubjectDistanceChange(sd)
+                                                    .clickable {
+                                                        edit { it.copy(defocusFx = true, fxFromTilt = false, fxSubjectDistance = sd) }
                                                     }
                                                     .padding(vertical = 4.dp),
                                                 contentAlignment = Alignment.Center
@@ -1082,15 +898,13 @@ fun CameraFeedAndDashboard(
                                             }
                                         }
 
-                                        val isSensorSelected = useSensorForSubjectDistance
+                                        val isSensorSelected = settings.defocusFx && settings.fxFromTilt
                                         Box(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .background(if (isSensorSelected) themeColor else Color.Transparent)
                                                 .border(1.dp, themeColor.copy(alpha = 0.8f), CutCornerShape(1.dp))
-                                                .clickable { 
-                                                    onUseSensorChange(true)
-                                                }
+                                                .clickable { edit { it.copy(defocusFx = true, fxFromTilt = true) } }
                                                 .padding(vertical = 4.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -1106,26 +920,22 @@ fun CameraFeedAndDashboard(
                         }
                         DialMode.AST -> {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Column {
-                                    Text("SIDEREAL RATE CLOCK", color = themeColor.copy(alpha = 0.6f), fontSize = 8.sp)
-                                    Text(String.format("%02dh %02dm %02ds", siderealTimeH, siderealTimeM, siderealTimeS), color = themeColor, fontSize = 14.sp)
-                                }
-                                Column {
-                                    Text("ASTROALIGN MOTOR", color = themeColor.copy(alpha = 0.6f), fontSize = 8.sp)
-                                    Text("SYNC NOMINAL", color = themeColor, fontSize = 14.sp)
-                                }
+                                Readout(
+                                    if (currentFix != null) "LOCAL SIDEREAL TIME" else "GREENWICH SIDEREAL TIME",
+                                    CamMath.clockText(CamMath.siderealSeconds(nowEpochMs, currentFix?.longitude ?: 0.0)),
+                                    themeColor, 14.sp
+                                )
+                                Readout("STAR CHART", "FOR SHOW ONLY", themeColor, 14.sp)
                             }
                         }
                         DialMode.NAV -> {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Column {
-                                    Text("BEARING HEADING", color = themeColor.copy(alpha = 0.6f), fontSize = 8.sp)
-                                    Text(String.format("%03.1f° SW", heading), color = themeColor, fontSize = 14.sp)
-                                }
-                                Column {
-                                    Text("GPS SAT INTEGRITY", color = themeColor.copy(alpha = 0.6f), fontSize = 8.sp)
-                                    Text("HIGH SIGNAL (6)", color = themeColor, fontSize = 14.sp)
-                                }
+                                Readout("CAMERA HEADING (MAG)", pointing?.let { Pointing.headingText(it.heading) } ?: "NO SENSOR", themeColor, 14.sp)
+                                Readout(
+                                    "FIX ACCURACY // AGE",
+                                    currentFix?.let { "${PositionText.accuracy(it.accuracyM)} // ${it.ageMs(nowBootMs) / 1000} S" } ?: "--",
+                                    themeColor, 14.sp
+                                )
                             }
                         }
                         DialMode.SYS -> {
@@ -1139,24 +949,30 @@ fun CameraFeedAndDashboard(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        "RECOVERED EMULSION CORES (RAD-SECURED) (${spoolLogs.size} EXPOSURES)",
+                                        "EMULSION CORES (${spoolLogs.size} EXPOSURES)",
                                         color = themeColor,
                                         fontSize = 8.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     
                                     if (spoolLogs.isNotEmpty()) {
+                                        var clearArmed by remember { mutableStateOf(false) }
+                                        LaunchedEffect(clearArmed) {
+                                            if (clearArmed) {
+                                                delay(4000)
+                                                clearArmed = false
+                                            }
+                                        }
                                         Text(
-                                            "CLEAR SPOOL",
+                                            if (clearArmed) "PRESS AGAIN TO ERASE LOG" else "CLEAR SPOOL",
                                             color = Phosphor.Warn,
                                             fontSize = 8.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier
                                                 .border(1.dp, Phosphor.Warn, CutCornerShape(2.dp))
                                                 .clickable {
-                                                    coroutineScope.launch(Dispatchers.IO) {
-                                                        SpoolDatabase.getDatabase(context).spoolLogDao().deleteAllLogs()
-                                                    }
+                                                    if (clearArmed) onClearSpool()
+                                                    clearArmed = !clearArmed
                                                 }
                                                 .padding(horizontal = 4.dp, vertical = 2.dp)
                                         )
@@ -1186,7 +1002,7 @@ fun CameraFeedAndDashboard(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         items(spoolLogs.size) { index ->
-                                            val log = spoolLogs[spoolLogs.size - 1 - index] // show latest first
+                                            val log = spoolLogs[index] // the database already puts the latest first
                                             val logUri = Uri.parse(log.uriString)
                                             
                                             // Real film frame container with retro sprocket holes
@@ -1241,11 +1057,6 @@ fun CameraFeedAndDashboard(
                                                         AsyncImage(
                                                             model = logUri,
                                                             contentDescription = "Film thumbnail",
-                                                            colorFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(
-                                                                androidx.compose.ui.graphics.ColorMatrix(
-                                                                    if (activeFilmProfile == FilmProfile.BW_TRI_X) monoValues else colorValues
-                                                                )
-                                                            ),
                                                             modifier = Modifier
                                                                 .size(42.dp)
                                                                 .border(0.5.dp, themeColor.copy(alpha = 0.4f)),
@@ -1257,10 +1068,20 @@ fun CameraFeedAndDashboard(
                                                     Column(
                                                         verticalArrangement = Arrangement.spacedBy(1.dp)
                                                     ) {
-                                                        Text("#${String.format("%02d", spoolLogs.size - index)}  ${log.filmProfile}", color = themeColor, fontSize = 7.sp, fontWeight = FontWeight.Bold)
-                                                        Text("ISO ${log.iso} ${log.shutterSpeed}", color = themeColor.copy(alpha = 0.8f), fontSize = 6.sp)
-                                                        Text(String.format("%.2fN", log.latitude), color = themeColor.copy(alpha = 0.6f), fontSize = 6.sp)
-                                                        Text(String.format("%.2fE", log.longitude), color = themeColor.copy(alpha = 0.6f), fontSize = 6.sp)
+                                                        Text(
+                                                            "#${String.format(Locale.US, "%02d", log.frameNumber)}  ${log.filmProfile}",
+                                                            color = themeColor, fontSize = 7.sp, fontWeight = FontWeight.Bold
+                                                        )
+                                                        Text(spoolExposure(log), color = themeColor.copy(alpha = 0.8f), fontSize = 6.sp)
+                                                        val latitude = log.latitude
+                                                        val longitude = log.longitude
+                                                        val accuracy = log.positionAccuracy
+                                                        if (latitude != null && longitude != null && accuracy != null) {
+                                                            Text(PositionText.latitude(latitude, accuracy), color = themeColor.copy(alpha = 0.6f), fontSize = 6.sp)
+                                                            Text(PositionText.longitude(longitude, accuracy), color = themeColor.copy(alpha = 0.6f), fontSize = 6.sp)
+                                                        } else {
+                                                            Text("NO POSITION", color = themeColor.copy(alpha = 0.6f), fontSize = 6.sp)
+                                                        }
                                                         if (isCurrentlyDeveloping) {
                                                             GlyphLabel(
                                                                 Glyph.Develop, "PROCESSING", themeColor, Fonts.ChakraPetch,
@@ -1305,7 +1126,7 @@ fun CameraFeedAndDashboard(
         }
 
         // ----------------- REAL RECOVERED SPOOL THUMBNAIL (Latest Capture) -----------------
-        if (latestCapturedUri != null) {
+        if (latestPhoto != null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -1316,13 +1137,8 @@ fun CameraFeedAndDashboard(
                     .padding(2.dp)
             ) {
                 AsyncImage(
-                    model = latestCapturedUri,
+                    model = latestPhoto,
                     contentDescription = "Recovered Spool Thumbnail",
-                    colorFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(
-                        androidx.compose.ui.graphics.ColorMatrix(
-                            if (activeFilmProfile == FilmProfile.BW_TRI_X) monoValues else colorValues
-                        )
-                    ),
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(CutCornerShape(1.dp))
@@ -1347,7 +1163,7 @@ fun CameraFeedAndDashboard(
                 .size(56.dp)
                 .background(Phosphor.Crt, CircleShape)
                 .border(2.dp, themeColor, CircleShape)
-                .clickable { onShowSettingsPanelChange(true) },
+                .clickable { onOpenSettings(true) },
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1405,28 +1221,14 @@ fun CameraFeedAndDashboard(
 
         // ----------------- SPECTACULAR RETRO CALIBRATION PANEL (SETTINGS) -----------------
         SettingsPanel(
-            showSettingsPanel = showSettingsPanel,
-            onShowSettingsPanelChange = onShowSettingsPanelChange,
+            showSettingsPanel = screen.settingsOpen,
+            onShowSettingsPanelChange = onOpenSettings,
             themeColor = themeColor,
             colorName = colorName,
             onCycleColor = onCycleColor,
-            burnEnabled = burnEnabled,
-            onBurnEnabledChange = onBurnEnabledChange,
-            telemetryHudEnabled = telemetryHudEnabled,
-            onTelemetryHudEnabledChange = onTelemetryHudEnabledChange,
-            doubleExposureEnabled = doubleExposureEnabled,
-            onDoubleExposureEnabledChange = onDoubleExposureEnabledChange,
-            goodOldTimesEnabled = goodOldTimesEnabled,
-            onGoodOldTimesEnabledChange = onGoodOldTimesEnabledChange,
-            chemicalDevDelayEnabled = chemicalDevDelayEnabled,
-            onChemicalDevDelayEnabledChange = onChemicalDevDelayEnabledChange,
-            reticleStyle = reticleStyle,
-            onReticleStyleChange = { reticleStyle = it },
-            bracketAlpha = bracketAlpha,
-            onBracketAlphaChange = { bracketAlpha = it },
-            latitude = latitude,
-            longitude = longitude,
-            onCoordsChange = onCoordsChange
+            settings = settings,
+            edit = edit,
+            positionAccess = screen.positionAccess
         )
 
         // Holographic vertical laser scan and telemetry interference sweep overlay (Fallout style!)
@@ -1513,6 +1315,63 @@ fun CameraFeedAndDashboard(
                     }
                 }
             }
+        }
+    }
+}
+
+private enum class LensState { SEEKING, LOCKED, MISSED }
+private data class FocusMark(val at: Offset, val state: LensState)
+
+/** A console panel answers its own taps, so a press between its buttons doesn't refocus the lens behind it. */
+private fun Modifier.keepsTaps(): Modifier = pointerInput(Unit) { detectTapGestures { } }
+
+@Composable
+private fun Readout(label: String, value: String, color: Color, size: TextUnit) {
+    Column {
+        Text(label, color = color.copy(alpha = 0.6f), fontSize = 8.sp)
+        Text(value, color = color, fontSize = size, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+/** Older frames hold only what the dial was set to, and one drawn without a camera holds nothing real. */
+private fun spoolExposure(log: SpoolLog): String = when {
+    PhotoNames.isSimulated(log.uriString) -> "SIMULATED // NO CAMERA"
+    log.exposureMeasured ->
+        listOfNotNull(log.iso.takeIf { it > 0 }?.let { "ISO $it" }, log.shutterSpeed.ifEmpty { null }).joinToString(" ")
+    log.shutterSpeed.isEmpty() -> "NO EXPOSURE DATA"
+    else -> "DIAL: ISO ${log.iso} ${log.shutterSpeed}"
+}
+
+/** Says why there is no picture. Nothing at all while the camera works. */
+@Composable
+private fun CameraConditionCard(status: CameraStatus, color: Color, modifier: Modifier, onRetry: () -> Unit) {
+    val fault = status as? CameraStatus.Fault
+    if (fault == null && status != CameraStatus.Starting) return
+    val tint = if (fault != null) Phosphor.Warn else color
+    Column(
+        modifier = modifier
+            .background(Phosphor.Crt)
+            .border(1.dp, tint, CutCornerShape(4.dp))
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (fault == null) {
+            Text("PLEASE STANDBY", color = tint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        } else {
+            Text("CAMERA FAULT", color = tint, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text(
+                fault.reason,
+                color = tint,
+                fontSize = 10.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            QuantumButton(
+                "START CAMERA AGAIN", color, color.copy(alpha = 0.6f),
+                Fonts.ChakraPetch,
+                bracketed = true,
+                fontSize = 11.sp,
+            ) { onRetry() }
         }
     }
 }

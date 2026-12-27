@@ -1,17 +1,11 @@
 package com.quantumos.optics.ui.camera
 
-import com.quantumos.appshell.Phosphor
+import com.quantumos.optics.capture.Pointing
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CutCornerShape
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -32,13 +26,12 @@ fun ReticleOverlay(
     astroRotation: Float,
     isoSensitivityValue: Int,
     grainSeed: Float,
-    heading: Float,
-    pitch: Float,
-    roll: Float,
+    /** Null while no sensor has measured it. The compass and the ladder are then left out. */
+    pointing: Pointing?,
     telemetryHudEnabled: Boolean,
     activeFocalLength: Int,
-    activeFocusDistance: Float,
-    subjectDistance: Float
+    /** How far the defocus effect sets the two images apart, or null while the effect is off. */
+    defocusShift: Float?
 ) {
     val animatedColor by animateColorAsState(targetValue = themeColor.copy(alpha = bracketAlpha))
 
@@ -132,17 +125,16 @@ fun ReticleOverlay(
                     style = Stroke(width = 1.dp.toPx())
                 )
 
-                // Draw the double-image (coincidence rangefinder) ghost alignment marks
-                val focusError = activeFocusDistance - subjectDistance
-                val horizontalShift = (focusError * 15f).coerceIn(-12f, 12f).dp.toPx()
-                
-                // Left ghost marker (shifting based on focus)
-                drawCircle(
-                    color = patchColor.copy(alpha = alpha * 0.70f),
-                    radius = 3.5f.dp.toPx(),
-                    center = Offset(centerX + horizontalShift, centerY)
-                )
-                
+                // The double image of the DEFOCUS FX. With the effect off there is one image: nothing
+                // here measures focus, so nothing here may look as if it did.
+                if (defocusShift != null) {
+                    drawCircle(
+                        color = patchColor.copy(alpha = alpha * 0.70f),
+                        radius = 3.5f.dp.toPx(),
+                        center = Offset(centerX + (defocusShift * 15f).coerceAtMost(12f).dp.toPx(), centerY)
+                    )
+                }
+
                 // Right aligned target indicator (remains stationary at absolute optical alignment center)
                 drawCircle(
                     color = animatedColor.copy(alpha = alpha * 0.90f),
@@ -276,7 +268,11 @@ fun ReticleOverlay(
         }
 
         // 4. Real-time Telemetry Compass Ribbon & Pitch/Roll Ladder (Aviation/Astronomical HUD style!)
-        if (telemetryHudEnabled) {
+        if (telemetryHudEnabled && pointing != null) {
+            val heading = pointing.heading
+            val pitch = pointing.pitch
+            val roll = pointing.roll
+
             // A. COMPASS RIBBON (Horizontal scroll tape at top center of viewport)
             val compassY = pad + 15.dp.toPx()
             val compassWidth = 180.dp.toPx()
@@ -490,41 +486,5 @@ fun ReticleOverlay(
                 drawLine(animatedColor, Offset(w - pad, midY), Offset(w - pad - notchSize, midY), 2.dp.toPx())
             }
         }
-    }
-}
-
-@Composable
-fun TelemetryItem(label: String, value: String, color: Color) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = Phosphor.Crt.copy(alpha = 0.85f)),
-        shape = CutCornerShape(2.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, color.copy(alpha = 0.4f), CutCornerShape(2.dp))
-    ) {
-        Column(modifier = Modifier.padding(6.dp)) {
-            Text(label, color = color.copy(alpha = 0.6f), fontSize = 9.sp)
-            Text(value, color = color, fontSize = 11.sp, style = MaterialTheme.typography.bodySmall)
-        }
-    }
-}
-
-@Composable
-fun UtilityButton(onClick: () -> Unit, text: String, color: Color) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Phosphor.Crt.copy(alpha = 0.85f))
-            .border(1.dp, color, CutCornerShape(4.dp))
-            .clickable { onClick() }
-            .padding(vertical = 5.dp, horizontal = 8.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text.uppercase(),
-            color = color,
-            fontSize = 8.5.sp,
-            style = MaterialTheme.typography.labelSmall
-        )
     }
 }
