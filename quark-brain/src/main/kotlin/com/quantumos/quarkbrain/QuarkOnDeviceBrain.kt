@@ -579,8 +579,10 @@ Stay in character at all times. Keep the Operator vital.
                 "$dateTimeContext\n$userInput"
             }
             conv.sendMessage(message).toString().trim().also {
-                _personaInjected = true   // only now: a turn that failed has told her nothing
-                if (_engine === engine) remember(userInput, it)
+                if (_engine === engine) {
+                    _personaInjected = true   // only now: a turn that failed has told her nothing
+                    remember(userInput, it)
+                }
             }
         } catch (e: Exception) {
             "[ERR: ${e.message?.take(100)}]"
