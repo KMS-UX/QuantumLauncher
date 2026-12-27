@@ -1,5 +1,6 @@
 package com.quantumos.appshell
 
+import com.quantumos.core.BeaconStatus
 import com.quantumos.core.QuantumLauncherState
 import com.quantumos.core.QuantumStateEngine
 import com.quantumos.core.QuarkReflexPosture
@@ -68,6 +69,16 @@ object QuantumStateRuntime {
     /** Engage or release Stealth across the whole unit. */
     fun toggleStealthMode() {
         engine?.toggleStealthMode()
+    }
+
+    /**
+     * Ask the unit's one BEACON for the other state. [onSettled] runs once the lamp has answered, with
+     * what it really does. Returns false when there is no engine to ask, and then nothing happens.
+     */
+    fun askBeacon(onSettled: (BeaconStatus) -> Unit): Boolean {
+        val live = engine ?: return false
+        live.askBeacon { onSettled(live.masterState.value.environment.beacon) }
+        return true
     }
 
     /** Raise a QUARK posture. `intent` is what the LOG channel records the reason as. */

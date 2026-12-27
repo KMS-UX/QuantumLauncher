@@ -849,7 +849,7 @@ private fun QuarkResourcesPanel(
                     is BrainReadyState.Held -> {
                         Text("BRAIN HELD", color = Phosphor.Warn, fontFamily = font, fontSize = 12.sp)
                         Text(
-                            "THE LAST LOAD STOPPED THE APP. IT WAITS FOR YOUR WORD. RETRY, PICK ANOTHER " +
+                            "THE LAST LOAD DIDN'T FINISH. IT WAITS FOR YOUR WORD. RETRY, PICK ANOTHER " +
                             "SET, OR IMPORT THIS ONE AGAIN.",
                             color = dimColor, fontFamily = font, fontSize = 11.sp
                         )
@@ -950,7 +950,7 @@ private fun QuarkResourcesPanel(
             if (voiceHeld) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "VOICE HELD — THE LAST START OF THIS VOICE STOPPED THE APP. RETRY OR IMPORT IT AGAIN.",
+                    "VOICE HELD — THE LAST START OF THIS VOICE DIDN'T FINISH. RETRY OR IMPORT IT AGAIN.",
                     color = Phosphor.Warn, fontFamily = font, fontSize = 9.sp
                 )
             }

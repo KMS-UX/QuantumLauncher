@@ -433,4 +433,15 @@ class FieldLinkTest {
         assertEquals(listOf(LinkEvent.Received(tx)), events.filterIsInstance<LinkEvent.Received>())
         assertEquals(0, r.inFlight)
     }
+
+    @Test
+    fun `a message too long to keep is refused and the next one still arrives`() {
+        val rx = FieldLinkReassembler()
+        val long = FieldLink.chunkTransmission(FieldTransmission("RECON-2", "A".repeat(20_000), FieldLink.BROADCAST), 7, 180)
+        val events = long.map { rx.accept("peer", it, 0) }
+        assertTrue(events.none { it is LinkEvent.Received })
+        assertEquals(RejectReason.TOO_LONG, (events.last() as LinkEvent.Rejected).reason)
+        val fits = FieldLink.chunkTransmission(FieldTransmission("RECON-2", "B".repeat(FieldLink.MAX_TEXT_CHARS), FieldLink.BROADCAST), 8, 180)
+        assertTrue(fits.map { rx.accept("peer", it, 1) }.last() is LinkEvent.Received)
+    }
 }

@@ -198,6 +198,7 @@ object WeatherClient {
             regionForced = plan.forced,
             readAtMs = System.currentTimeMillis(),
             positionAtMs = plan.positionAtMs,
+            positionRough = plan.positionRough,
         )
     }
 

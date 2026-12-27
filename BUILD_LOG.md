@@ -129,9 +129,10 @@ To renew the town table: `https://www.jma.go.jp/bosai/common/const/class20relm.j
 - SIGNAL decodes with the exact decoder, offline. The model's guess comes only on a press, labelled as a
   guess.
 
-**Updates:** GitHub's debug and release apps now carry the same key, so each installs over the other. An
-app from before this change may have another key. Android then refuses the first install: keep the old app
-until its recordings are copied out, because uninstalling erases them.
+**Updates:** GitHub's debug and release apps now carry the same key, so each installs over the other, as
+long as the three key secrets are set. Without them the run shows a warning. An app from before this
+change may have another key. Android then refuses the first install: keep the old app until its
+recordings are copied out, because uninstalling erases them.
 
 ---
 

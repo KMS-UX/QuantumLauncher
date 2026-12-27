@@ -273,11 +273,17 @@ Stay in character at all times. Keep the Operator vital.
 
     val modelFile: File get() = fileFor(_activeModel.value)
     val isPresent: Boolean get() = isInstalled(_activeModel.value)
-    val isLoaded: Boolean get() = _engine != null && _conversation != null
+    /** The engine is what counts: her conversation closes for a moment during [replyApart]. */
+    val isLoaded: Boolean get() = _engine != null
 
     // The runtime is native code: too little memory or a bad set of weights ends the app with nothing
     // to catch, and QUARK would do it again each time she's opened.
-    private val startGuard = StartGuard(File(context.filesDir, "quark-brain-starting"))
+    private val startGuard = StartGuard(File(context.filesDir, "quark-brain-starting")).excuseHarmlessExit(context)
+    /** One turn at a time: a second one would run into the first one's conversation. */
+    private val turn = Mutex()
+
+    /** The last few exchanges, for when her conversation has to be opened again. */
+    private val recent = ArrayDeque<String>()
     private val loadLock = Mutex()   // a second caller waits for the first instead of loading 2.6 GB twice
 
     private var _engine: Engine? = null
@@ -311,6 +317,7 @@ Stay in character at all times. Keep the Operator vital.
         _conversation = null
         _engine = null
         _personaInjected = false
+        synchronized(recent) { recent.clear() }
         _state.value = BrainReadyState.Idle
     }
 
@@ -490,16 +497,66 @@ Stay in character at all times. Keep the Operator vital.
     // real thing instead. Recomputed per call (not baked into the once-only persona injection) so a
     // conversation left open doesn't go stale.
     suspend fun reply(userInput: String): String = withContext(Dispatchers.Default) {
-        val conv = _conversation ?: return@withContext "[ERR: model not loaded]"
-        return@withContext try {
+        turn.withLock { inConversation(userInput) }
+    }
+
+    /**
+     * One answer about text that came from elsewhere, in a conversation of its own.
+     *
+     * The engine holds one conversation at a time, so QUARK's is closed for it and opened again after.
+     * What was said until then goes along with her next turn, as [recent]; the foreign text doesn't.
+     */
+    suspend fun replyApart(prompt: String): String = withContext(Dispatchers.Default) {
+        turn.withLock {
+            val eng = _engine ?: return@withLock "[ERR: model not loaded]"
+            runCatching { _conversation?.close() }
+            _conversation = null
+            var apart: Conversation? = null
+            try {
+                apart = eng.createConversation(conversationConfig())
+                apart.sendMessage("$systemPrompt\n\n---\n\n$prompt").toString().trim()
+            } catch (e: Exception) {
+                "[ERR: ${e.message?.take(100)}]"
+            } finally {
+                runCatching { apart?.close() }
+                _personaInjected = false
+                // Not when the model was unloaded or switched meanwhile.
+                if (_engine === eng) {
+                    _conversation = runCatching { eng.createConversation(conversationConfig()) }.getOrNull()
+                }
+            }
+        }
+    }
+
+    private fun conversationConfig() = ConversationConfig(
+        systemInstruction = Contents.of(systemPrompt),
+        samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.7)
+    )
+
+    private fun remember(said: String, answered: String) = synchronized(recent) {
+        recent.addLast("Operator: ${said.take(RECENT_CHARS)}\nQUARK: ${answered.take(RECENT_CHARS)}")
+        while (recent.size > RECENT_TURNS) recent.removeFirst()
+    }
+
+    /** Her conversation again, when the last try to open one failed. */
+    private fun reopened(): Conversation? {
+        val eng = _engine ?: return null
+        _personaInjected = false
+        return runCatching { eng.createConversation(conversationConfig()) }.getOrNull().also { _conversation = it }
+    }
+
+    private fun inConversation(userInput: String): String {
+        val conv = _conversation ?: reopened() ?: return "[ERR: model not loaded]"
+        return try {
             val dateTimeContext = "[Current date/time: ${currentDateTimeString()}]"
             val message = if (!_personaInjected) {
                 _personaInjected = true
-                "$systemPrompt\n\n$dateTimeContext\n\n---\n\nOperator: $userInput"
+                val before = if (recent.isEmpty()) "" else recent.toList().joinToString("\n", "Earlier in this conversation:\n", "\n\n")
+                "$systemPrompt\n\n$dateTimeContext\n\n---\n\n${before}Operator: $userInput"
             } else {
                 "$dateTimeContext\n$userInput"
             }
-            conv.sendMessage(message).toString().trim()
+            conv.sendMessage(message).toString().trim().also { remember(userInput, it) }
         } catch (e: Exception) {
             "[ERR: ${e.message?.take(100)}]"
         }
@@ -516,6 +573,7 @@ Stay in character at all times. Keep the Operator vital.
         val eng = _engine ?: return
         _conversation?.close()
         _personaInjected = false
+        synchronized(recent) { recent.clear() }
         _conversation = try {
             eng.createConversation(ConversationConfig(
                 systemInstruction = Contents.of(systemPrompt),
@@ -529,6 +587,8 @@ Stay in character at all times. Keep the Operator vital.
     private companion object {
         // Below this a file cannot be a model; it is a truncated transfer or the wrong file.
         const val MIN_USABLE_BYTES = 1_000_000L
+        const val RECENT_TURNS = 4
+        const val RECENT_CHARS = 600
         const val KEY_ACTIVE = "active_model_id"
         const val KEY_CUSTOM_LABEL = "custom_model_label"
         // Line break for the multi-line status strings the acquisition panel renders.

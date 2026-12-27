@@ -23,6 +23,8 @@ data class WxPlan(
     /** How old the position is, or null when the reading isn't for the unit's own position. */
     val positionAtMs: Long?,
     val forced: Boolean,
+    /** The position is too rough to say what is here and what is elsewhere. */
+    val positionRough: Boolean = false,
 )
 
 object WxPlanner {
@@ -38,7 +40,10 @@ object WxPlanner {
         // The unit's own position serves when nothing is forced, or when it is in the forced region.
         if (fix != null && (forced == null || forced == here)) {
             val source = WxRegions.alertSourceAt(fix.latitude, fix.longitude, fix.accuracyKm, handSet)
-            return WxPlan(source.region, source, fix.latitude, fix.longitude, fix.atMs, forced != null)
+            return WxPlan(
+                source.region, source, fix.latitude, fix.longitude, fix.atMs, forced != null,
+                positionRough = fix.accuracyKm.isNaN() || fix.accuracyKm > JmaAreas.MAX_MARGIN_KM,
+            )
         }
 
         val byHand = WxRegions.alertSourceByHand(handSet)
@@ -80,6 +85,8 @@ data class WxState(
     val readAtMs: Long? = null,
     /** When the position it is for was taken. */
     val positionAtMs: Long? = null,
+    /** See [WxPlan.positionRough]. */
+    val positionRough: Boolean = false,
 ) {
     val alerts: List<WxAlert> get() = reports.flatMap { it.reading?.alerts.orEmpty() }
 
@@ -137,8 +144,8 @@ object WxPanel {
     /** A warning can be issued at any minute, so a reading left on the screen stops counting after an hour. */
     const val STALE_READING_MS = 3_600_000L
 
-    /** Time enough to be in another prefecture. */
-    const val STALE_POSITION_MS = 2 * 3_600_000L
+    /** Time enough to be in another town. A train crosses a prefecture in less than two of these. */
+    const val STALE_POSITION_MS = 15 * 60_000L
 
     /** Clocks differ a little. Beyond this, the unit's own clock can't be used to tell an age. */
     private const val CLOCK_SLACK_MS = 15 * 60_000L
@@ -168,16 +175,17 @@ object WxPanel {
             if (!state.loading) add("WARNINGS NOT CHECKED", WxLine.Tone.DIM)
             return@buildList
         }
+        val moved = state.positionAtMs?.let { nowMs - it > STALE_POSITION_MS } ?: false
         if (source.place.isNotEmpty()) {
-            add(source.place, if (source.placeInDoubt) WxLine.Tone.WARN else WxLine.Tone.DIM)
+            add(source.place, if (source.placeInDoubt || moved || state.positionRough) WxLine.Tone.WARN else WxLine.Tone.DIM)
         }
         state.positionAtMs?.let { at ->
-            val old = nowMs - at > STALE_POSITION_MS
             add(
-                "POSITION TAKEN ${age(nowMs - at)}" + if (old) ". YOU MAY HAVE MOVED" else "",
-                if (old) WxLine.Tone.WARN else WxLine.Tone.DIM,
+                "POSITION TAKEN ${age(nowMs - at)}" + if (moved) ". YOU MAY HAVE MOVED" else "",
+                if (moved) WxLine.Tone.WARN else WxLine.Tone.DIM,
             )
         }
+        if (state.positionRough) add("POSITION IS ROUGH. THE AREA MAY BE WRONG", WxLine.Tone.WARN)
 
         if (source.targets.isEmpty()) {
             add(source.note, WxLine.Tone.DIM)
@@ -216,7 +224,8 @@ object WxPanel {
             return@buildList
         }
 
-        val stale = isStale(reading, nowMs)
+        // Two days without a change means nothing at the Observatory: its list is made anew at each request.
+        val stale = source.region == WxRegion.JAPAN && isStale(reading, nowMs)
         val at = reading.newestReportMs
         add(
             when {
@@ -242,9 +251,9 @@ object WxPanel {
             add(WxLine("PART OF THIS FEED CAN'T BE READ. MORE MAY BE IN FORCE", WxLine.Tone.WARN))
         }
 
-        // "Elsewhere" is a statement about where the unit is. With an old position, or none, it can't be
+        // "Elsewhere" is a statement about where the unit is. With an old or a rough position, or none, it can't be
         // made, and every warning counts as one for here.
-        val placed = state.positionAtMs?.let { nowMs - it <= STALE_POSITION_MS } ?: false
+        val placed = !state.positionRough && state.positionAtMs?.let { nowMs - it <= STALE_POSITION_MS } ?: false
         val (elsewhere, here) = reading.alerts.partition { placed && it.here == false }
         here.forEach { add(line(it, WxLine.Tone.ALARM)) }
         when {

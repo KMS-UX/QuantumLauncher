@@ -370,7 +370,11 @@ class QuantumStateEngine(
     // Colour saturation is unchanged — only brightness drops. One tap toggles, fully reversible.
     fun toggleStealthMode() {
         val on = !_masterState.value.environment.isStealthMode
-        if (on) stealthYields = false                    // the newer order wins over a waiting BEACON
+        if (on) {
+            // The newer order wins. A BEACON that waits for the camera would otherwise light up by itself later.
+            stealthYields = false
+            if (beacon.desk.wanted && beacon.desk.status != BeaconStatus.ON) beacon.ask(false)
+        }
         updateEnvironmentProfile { it.copy(isStealthMode = on) }
         // Stealth power-down / release power-up cue (fires from the action). The SoundEngine lets these
         // two through even while stealth is engaged — they ARE the transition sound.
@@ -624,6 +628,12 @@ sealed interface AiAssistResult {
 
 interface AiAssistBridge {
     suspend fun ask(prompt: String): AiAssistResult
+
+    /**
+     * For text the Operator didn't write: a file, a received payload. It gets a conversation of its own,
+     * thrown away afterwards, so nothing in it can colour what QUARK says later.
+     */
+    suspend fun askApart(prompt: String): AiAssistResult = ask(prompt)
 }
 
 /** Default/fallback implementation for anything not (yet) wired to a real bridge — never silently no-ops or crashes. */

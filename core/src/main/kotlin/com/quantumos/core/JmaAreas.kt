@@ -35,7 +35,8 @@ object JmaAreas {
 
     /** Beyond the coast by this much, the nearest area is still offered; further out, none is. */
     private const val OFFSHORE_KM = 25.0
-    private const val MAX_MARGIN_KM = 25.0
+    /** A rougher position than this is still looked up, but the panel says that it can't be trusted. */
+    const val MAX_MARGIN_KM = 25.0
     private const val KM_PER_DEGREE = 111.2
 
     /** All 58 offices, in JMA's order. */

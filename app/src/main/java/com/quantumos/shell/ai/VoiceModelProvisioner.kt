@@ -2,6 +2,7 @@ package com.quantumos.shell.ai
 
 import android.content.Context
 import com.quantumos.core.StartGuard
+import com.quantumos.quarkbrain.excuseHarmlessExit
 import com.quantumos.core.VoicePack
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
@@ -58,7 +59,7 @@ object VoiceModelProvisioner {
     /** Remembers a start of the voice that took the app down with it. */
     @Synchronized
     fun guard(context: Context): StartGuard =
-        guard ?: StartGuard(File(root(context), "voice-starting")).also { guard = it }
+        guard ?: StartGuard(File(root(context), "voice-starting")).excuseHarmlessExit(context).also { guard = it }
 
     fun status(context: Context): ModelStatus {
         val voice = pack(context)

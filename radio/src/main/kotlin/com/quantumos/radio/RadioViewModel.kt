@@ -18,7 +18,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import com.quantumos.core.RadioBand
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.Location
 import android.location.LocationManager
+import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
 import com.quantumos.core.WxFix
 import com.quantumos.core.WxPlanner
@@ -29,6 +31,9 @@ import com.quantumos.radio.stream.WeatherClient
 import com.quantumos.appshell.SettingsStore
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 
 /*
  * RadioViewModel -- ported from the standalone repo's com.example.radio.RadioViewModel (Core Apps
@@ -180,10 +185,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      * Real weather for the Operator's real position, replacing the invented `WX-1 ATMO-ALERT`
      * readings.
      *
-     * Uses LAST-KNOWN position rather than starting a fresh fix: RADIO is not a navigation module
-     * and should not hold the GPS awake, and a weather reading does not need metre accuracy. The
-     * position's age and accuracy go along with it: the panel shows the one, and the other decides
-     * whether the unit may be on either side of a border.
+     * It asks for one fix when the last known one is over five minutes old, and waits eight seconds at
+     * most: warnings for the town the Operator left an hour ago are the wrong warnings. RADIO still
+     * never holds the GPS awake. The position's age and accuracy go along with it: the panel shows the
+     * one, and the other decides whether the unit may be on either side of a border.
      *
      * With no fix, a region forced in CONFIG or an area set by hand still says where to look. With
      * none of the three the band says so instead of quietly showing weather for nowhere.
@@ -194,7 +199,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         wxJob = viewModelScope.launch {
             _wx.value = _wx.value.copy(loading = true)
             val plan = WxPlanner.plan(
-                fix = lastKnownPosition(),
+                fix = position(),
                 forced = SettingsStore.loadWxRegionOverride(getApplication()),
                 handSet = _wxArea.value,
             )
@@ -216,26 +221,51 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         refreshWx()
     }
 
-    private fun lastKnownPosition(): WxFix? {
+    private suspend fun position(): WxFix? {
         val ctx = getApplication<Application>().applicationContext
         val granted = ContextCompat.checkSelfPermission(
             ctx, android.Manifest.permission.ACCESS_COARSE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
         if (!granted) return null
         val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
-        return runCatching {
-            lm.getProviders(true)
-                .mapNotNull { lm.getLastKnownLocation(it) }
-                .maxByOrNull { it.time }
-                ?.let {
-                    WxFix(
-                        latitude = it.latitude,
-                        longitude = it.longitude,
-                        atMs = it.time,
-                        accuracyKm = if (it.hasAccuracy()) it.accuracy / 1000.0 else 0.0,
-                    )
-                }
+        val known = runCatching {
+            lm.getProviders(true).mapNotNull { lm.getLastKnownLocation(it) }.maxByOrNull { it.time }
         }.getOrNull()
+        val fresh = known != null && System.currentTimeMillis() - known.time in 0..FRESH_FIX_MS
+        val best = if (fresh) known else withTimeoutOrNull(FIX_WAIT_MS) { measure(ctx, lm) } ?: known
+        return best?.let {
+            WxFix(
+                latitude = it.latitude,
+                longitude = it.longitude,
+                atMs = it.time,
+                // Android always gives an accuracy with a measured fix. Without one, nothing vouches for it.
+                accuracyKm = if (it.hasAccuracy()) it.accuracy / 1000.0 else Double.NaN,
+            )
+        }
+    }
+
+    /** One fix, measured now. The position is let go as soon as it has answered. */
+    private suspend fun measure(ctx: Context, lm: LocationManager): Location? {
+        val on = lm.getProviders(true)
+        val provider = listOf(
+            LocationManager.FUSED_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER,
+        ).firstOrNull { it in on } ?: return null
+        return suspendCancellableCoroutine { wait ->
+            val stop = CancellationSignal()
+            wait.invokeOnCancellation { stop.cancel() }
+            try {
+                lm.getCurrentLocation(provider, stop, ctx.mainExecutor) { if (wait.isActive) wait.resume(it) }
+            } catch (e: SecurityException) {
+                if (wait.isActive) wait.resume(null)
+            } catch (e: IllegalArgumentException) {
+                if (wait.isActive) wait.resume(null)
+            }
+        }
+    }
+
+    private companion object {
+        const val FRESH_FIX_MS = 5 * 60_000L
+        const val FIX_WAIT_MS = 8_000L
     }
 
     /** Stations available on the current band, bundled plus pinned. */

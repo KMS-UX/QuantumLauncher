@@ -206,7 +206,7 @@ object QuantumRuntime {
         val missing = if (wantsH2 && !held) VoiceModelProvisioner.status(ctx).missing else emptyList()
         when {
             !wantsH2 -> speakWith(QuarkVoiceEngine(ctx))
-            held -> speakWithPlaceholder(ctx, "VOICE HELD // LAST START STOPPED THE APP")
+            held -> speakWithPlaceholder(ctx, "VOICE HELD // LAST START DIDN'T FINISH")
             missing.isNotEmpty() ->
                 speakWithPlaceholder(ctx, "QUARK-H2 ABSENT // MISSING ${missing.take(3).joinToString(" ")}")
             else -> speakWith(SherpaKokoroVoiceEngine(ctx)) { fault ->

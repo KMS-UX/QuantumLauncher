@@ -15,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import com.quantumos.appshell.SoundRuntime
 import com.quantumos.core.SoundCue
 import com.quantumos.appshell.PhosphorHueRuntime
+import com.quantumos.appshell.QuantumStateRuntime
 import com.quantumos.core.AiAssistBridge
 import com.quantumos.core.AiAssistResult
 import com.quantumos.core.DeploymentRegions
@@ -69,9 +70,7 @@ import com.quantumos.files.storage.WriteResult
  * AndroidViewModel because file-explorer state needs an Application Context for filesDir access,
  * same as the standalone app (platform rule: state lives in a ViewModel, not composition).
  *
- * Phosphor hue/stealth/beacon are this module's OWN local vitals simulation, not synced with the
- * launcher's shared VitalityState -- a known, pre-existing limitation shared with Optics/Nav (not
- * something to fix in this pass). Default hue is GREEN.
+ * Stealth and beacon are the unit's own, reached through QuantumStateRuntime.
  */
 
 enum class QuarkChatState { IDLE, SCAN, HAPPY, WARN }
@@ -105,10 +104,8 @@ class FileExplorerViewModel @JvmOverloads constructor(
     // keeps working exactly as every existing call site already reads it.
     var activeHue by mutableStateOf(PhosphorHue.GREEN)
         private set
-    var stealthMode by mutableStateOf(false)
-        private set
-    var beaconActive by mutableStateOf(false)
-        private set
+    private val stealthMode: Boolean get() = QuantumStateRuntime.masterState.value.environment.isStealthMode
+    private val beaconActive: Boolean get() = QuantumStateRuntime.masterState.value.environment.isBeaconActive
 
     // --- Device vitals (local simulation, same as the standalone app) ---
     var batteryLevel by mutableStateOf(100)
@@ -738,30 +735,24 @@ class FileExplorerViewModel @JvmOverloads constructor(
         triggerQuarkFeedback(QuarkChatState.HAPPY, "Phosphor frequency retuned to $hue.")
     }
 
+    /** The unit's own STEALTH, not a copy of it. */
     fun toggleStealth() {
-        stealthMode = !stealthMode
-        if (stealthMode) {
-            beaconActive = false // Beacon override -- active signalling can't coexist with stealth.
-            logTerminal("STEALTH_MODE: ACTIVE. Minimizing emissions.")
-            triggerQuarkFeedback(QuarkChatState.IDLE, "Stealth protocol fully engaged. Phosphor desaturated.")
-        } else {
-            logTerminal("STEALTH_MODE: INACTIVE. Core glow restored.")
-            triggerQuarkFeedback(QuarkChatState.HAPPY, "Standard thermal profile active.")
+        if (!QuantumStateRuntime.isLive) {
+            logTerminal("STEALTH: NOT AVAILABLE. OPEN HOME FIRST.")
+            return
         }
+        QuantumStateRuntime.toggleStealthMode()
+        logTerminal("STEALTH: SWITCHED. VITALITY SHOWS ITS STATE.")
         recalculateReadiness()
     }
 
+    /** The unit's own BEACON. Nothing is said about it before the lamp has answered. */
     fun toggleBeacon() {
-        beaconActive = !beaconActive
-        if (beaconActive) {
-            stealthMode = false // Stealth override -- see toggleStealth.
-            logTerminal("WARNING: Beacon broadcast active on emergency coordinates.")
-            triggerQuarkFeedback(QuarkChatState.WARN, "Broadcasting distress beacon. Signature high!")
-        } else {
-            logTerminal("Beacon broadcast deactivated.")
-            triggerQuarkFeedback(QuarkChatState.IDLE, "Beacon offline.")
+        val asked = QuantumStateRuntime.askBeacon { status ->
+            logTerminal("BEACON: ${status.readout}")
+            recalculateReadiness()
         }
-        recalculateReadiness()
+        logTerminal(if (asked) "BEACON: ASKED. PLEASE STANDBY." else "BEACON: NOT AVAILABLE. OPEN HOME FIRST.")
     }
 
     // --- Device vitals logic ---
@@ -973,7 +964,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
                     } else {
                         val query = args.joinToString(" ")
                         logTerminal("QUARK: Querying AI assist bridge...")
-                        talkToQuark(query)
+                        talkToQuark(query) { reply -> logTerminal(reply.lines().map { "QUARK: $it" }) }
                     }
                 }
                 "phosphor" -> {
@@ -1041,7 +1032,22 @@ class FileExplorerViewModel @JvmOverloads constructor(
         _quarkConversation.value = _quarkConversation.value + ChatMessage("QUARK", message, false)
     }
 
+    /** The banked reply and the help lines. FILES doesn't know the deployment region, so it shows both. */
+    private fun helpLines(): String {
+        val reply = ScriptedLineLibrary().respond(QuarkIntent.DISTRESS, mapOf("operator" to "Operator")).text
+        return "$reply\n\nJAPAN\n${DeploymentRegions.JAPAN}\nHONG KONG\n${DeploymentRegions.HONG_KONG}"
+    }
+
     fun triggerDeepDecrypt(fileItem: FileItem, fileContent: String) {
+        // A note can say it as well as a message can, and it never goes to the model either.
+        if (DistressCheck.matches(fileContent) || DistressCheck.matches(fileItem.name)) {
+            val help = helpLines()
+            aiUnavailableReason = null
+            aiResultText = help
+            thinkingLogState = null
+            logTerminal(listOf("'${fileItem.name}' WAS NOT SENT TO THE MODEL.") + help.lines())
+            return
+        }
         viewModelScope.launch {
             aiLoading = true
             quarkState = QuarkChatState.SCAN
@@ -1064,7 +1070,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
 
             val prompt = "Analyze the contents of file: ${fileItem.name} (integrity: ${fileItem.integrity}%)\n" +
                 "FILE CONTENT:\n\"\"\"\n$fileContent\n\"\"\"\nExecute tactical analysis."
-            val result = aiAssistBridge.ask(prompt)
+            val result = aiAssistBridge.askApart(prompt)
 
             thinkingLogState = "DECRYPT REQUEST RESOLVED."
             when (result) {
@@ -1077,16 +1083,15 @@ class FileExplorerViewModel @JvmOverloads constructor(
         }
     }
 
-    fun talkToQuark(message: String) {
+    fun talkToQuark(message: String, onReply: (String) -> Unit = {}) {
         val userMsg = ChatMessage("Operator", message, true)
         _quarkConversation.value = _quarkConversation.value + userMsg
 
-        // The same rule as on her own screen: this never goes to the model. FILES doesn't know the
-        // deployment region, so it shows the help lines of both.
+        // The same rule as on her own screen: this never goes to the model.
         if (DistressCheck.matches(message)) {
-            val reply = ScriptedLineLibrary().respond(QuarkIntent.DISTRESS, mapOf("operator" to "Operator")).text
-            val lines = "JAPAN\n${DeploymentRegions.JAPAN}\nHONG KONG\n${DeploymentRegions.HONG_KONG}"
-            _quarkConversation.value = _quarkConversation.value + ChatMessage("QUARK", "$reply\n\n$lines", false)
+            val help = helpLines()
+            _quarkConversation.value = _quarkConversation.value + ChatMessage("QUARK", help, false)
+            onReply(help)
             return
         }
 
@@ -1095,7 +1100,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
             quarkState = QuarkChatState.SCAN
             thinkingLogState = "QUARK IS THINKING..."
 
-            val fileContext = files.value.joinToString("\n") { "File: ${it.name}, directory: ${it.isDirectory}, size: ${it.size}B" }
+            val fileContext = files.value.filterNot { DistressCheck.matches(it.name) }.joinToString("\n") { "File: ${it.name}, directory: ${it.isDirectory}, size: ${it.size}B" }
             val prompt = "Operator asks: $message\n\nCURRENT WORKING DIR SYSTEM PROFILE:\n$fileContext"
             val result = aiAssistBridge.ask(prompt)
             val responseText = when (result) {
@@ -1107,6 +1112,7 @@ class FileExplorerViewModel @JvmOverloads constructor(
             aiLoading = false
             quarkState = QuarkChatState.HAPPY
             _quarkConversation.value = _quarkConversation.value + ChatMessage("QUARK", responseText, false)
+            onReply(responseText)
         }
     }
 

@@ -31,8 +31,13 @@ data class Fix(
     /** Fresh enough to say "this photo was taken here". */
     fun isCurrent(nowMs: Long): Boolean = ageMs(nowMs) <= MAX_AGE_MS
 
+    fun isForStamp(nowMs: Long): Boolean = ageMs(nowMs) <= MAX_STAMP_AGE_MS
+
     companion object {
         const val MAX_AGE_MS = 120_000L
+
+        /** For the print on a photo. New fixes come every few seconds, so an older one is from elsewhere. */
+        const val MAX_STAMP_AGE_MS = 20_000L
     }
 }
 
@@ -219,21 +224,23 @@ object Imprint {
 // ---------- Files ----------
 
 object PhotoNames {
+    const val PREFIX = "blackhole_"
+
     private fun stamp(at: Long, zone: TimeZone): String =
         java.text.SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).apply { timeZone = zone }.format(Date(at))
 
     fun original(takenAt: Long, role: String = "", zone: TimeZone = TimeZone.getDefault()): String =
-        "blackhole_${stamp(takenAt, zone)}_original" + if (role.isEmpty()) "" else "_$role"
+        "$PREFIX${stamp(takenAt, zone)}_original" + if (role.isEmpty()) "" else "_$role"
 
     fun film(
         takenAt: Long, film: FilmProfile, double: Boolean, defocused: Boolean, zone: TimeZone = TimeZone.getDefault(),
     ): String =
-        "blackhole_${stamp(takenAt, zone)}_" + (if (double) "double_" else "") + when (film) {
+        "$PREFIX${stamp(takenAt, zone)}_" + (if (double) "double_" else "") + when (film) {
             FilmProfile.BW_TRI_X -> "trix"
             FilmProfile.COL_PORTRA -> "portra"
         } + (if (defocused) "_defocusfx" else "")
 
-    fun fixed(takenAt: Long, zone: TimeZone = TimeZone.getDefault()): String = "blackhole_${stamp(takenAt, zone)}_fixed"
+    fun fixed(takenAt: Long, zone: TimeZone = TimeZone.getDefault()): String = "$PREFIX${stamp(takenAt, zone)}_fixed"
 
     /** Earlier versions drew a landscape when there was no camera, and filed it as an exposure. */
     fun isSimulated(uri: String): Boolean = uri.contains("blackhole_sim_")

@@ -18,16 +18,20 @@ import com.quantumos.core.AiAssistResult
  * enough to pay here — the caller's own "please standby" beat covers it.
  */
 class QuarkAiAssistBridge(private val brain: QuarkOnDeviceBrain) : AiAssistBridge {
-    override suspend fun ask(prompt: String): AiAssistResult {
+    override suspend fun ask(prompt: String): AiAssistResult = answer { brain.reply(prompt) }
+
+    override suspend fun askApart(prompt: String): AiAssistResult = answer { brain.replyApart(prompt) }
+
+    private suspend fun answer(reply: suspend () -> String): AiAssistResult {
         if (!brain.isLoaded) {
             if (!brain.isPresent) return AiAssistResult.Unavailable(unavailableReason(brain.state.value))
             val loaded = brain.loadModel()
             if (!loaded) return AiAssistResult.Unavailable(unavailableReason(brain.state.value))
         }
-        val reply = brain.reply(prompt)
+        val text = reply()
         // QuarkOnDeviceBrain.reply() reports its own failures as a "[ERR: ...]" string rather than
         // throwing — surface those as Unavailable instead of a fabricated Answer.
-        return if (reply.startsWith("[ERR:")) AiAssistResult.Unavailable(reply) else AiAssistResult.Answer(reply)
+        return if (text.startsWith("[ERR:")) AiAssistResult.Unavailable(text) else AiAssistResult.Answer(text)
     }
 
     private fun unavailableReason(state: BrainReadyState): String = when (state) {
@@ -35,7 +39,7 @@ class QuarkAiAssistBridge(private val brain: QuarkOnDeviceBrain) : AiAssistBridg
             "QUARK BRAIN NOT ACQUIRED — open the QUARK assistant and acquire her neural weights first."
         is BrainReadyState.Transferring -> "QUARK BRAIN TRANSFERRING WEIGHTS — try again shortly."
         is BrainReadyState.Err -> "QUARK BRAIN ERROR — ${state.message}"
-        is BrainReadyState.Held -> "QUARK BRAIN HELD — the last load stopped the app. Open QUARK and tap RETRY."
+        is BrainReadyState.Held -> "QUARK BRAIN HELD — the last load didn't finish. Open QUARK and tap RETRY."
         is BrainReadyState.Loading, is BrainReadyState.Present -> "QUARK BRAIN LOADING — try again shortly."
         is BrainReadyState.Loaded -> "QUARK BRAIN LOAD FAILED — try again."
     }

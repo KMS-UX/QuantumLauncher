@@ -1,17 +1,20 @@
 package com.quantumos.comms
 
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import com.quantumos.appshell.engageFieldUnitDisplay
 import com.quantumos.appshell.hideSystemBars
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
 import com.quantumos.appshell.Phosphor
 import com.quantumos.appshell.PhosphorHueRuntime
+import com.quantumos.comms.link.FieldNetStatus
 import com.quantumos.comms.ui.components.AppShell
 import com.quantumos.comms.ui.screens.CommsScreen
 
@@ -59,6 +62,15 @@ class CommsActivity : ComponentActivity() {
             val hue by PhosphorHueRuntime.activeHue.collectAsState()
             val bright = Phosphor.bright(hue)
 
+            // The net closes when the screen goes dark, so while it's open the screen stays on.
+            // Otherwise a unit waiting for a message would go deaf by itself.
+            val net by viewModel.fieldNetState.collectAsState()
+            val listening = net.status in LISTENING
+            DisposableEffect(listening) {
+                if (listening) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            }
+
             AppShell(
                 title = "Comms",
                 themeColor = bright,
@@ -77,5 +89,6 @@ class CommsActivity : ComponentActivity() {
     private companion object {
         const val KEY_CHANNEL = "comms_channel"
         const val KEY_INPUT = "comms_input"
+        val LISTENING = setOf(FieldNetStatus.ON_NET, FieldNetStatus.LISTEN_ONLY)
     }
 }

@@ -42,6 +42,10 @@ jobs:
       # a new throwaway key on every run would make Android refuse each update.
       # Director: add KEYSTORE_BASE64, KEYSTORE_STORE_PASSWORD, and KEYSTORE_KEY_PASSWORD
       # as repository secrets (Settings → Secrets and variables → Actions) to activate these steps.
+      - name: Warn when there is no signing key
+        if: env.KEYSTORE_BASE64 == ''
+        run: echo "::warning::No signing key. This build carries a throwaway key, so Android will refuse it as an update."
+
       - name: Decode release keystore
         if: env.KEYSTORE_BASE64 != ''
         run: echo "$KEYSTORE_BASE64" | base64 --decode > app/release.keystore

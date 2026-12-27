@@ -175,7 +175,7 @@ class SignalViewModel @JvmOverloads constructor(
         }
         _state.update { it.copy(isGuessing = true, guess = null) }
         viewModelScope.launch {
-            val guess = when (val reply = aiAssistBridge.ask(guessPrompt(raw))) {
+            val guess = when (val reply = aiAssistBridge.askApart(guessPrompt(raw))) {
                 is AiAssistResult.Answer -> GuessResult.Guess(reply.text)
                 is AiAssistResult.Unavailable -> GuessResult.Unavailable(reply.reason)
             }

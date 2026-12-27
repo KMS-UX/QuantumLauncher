@@ -105,7 +105,7 @@ class SherpaKokoroVoiceEngine(context: Context) : VoiceEngine {
             }
             h2Sid = voices.sid
             if (!guard.arm()) {
-                fault(if (guard.held) "LAST START STOPPED THE APP" else "START GUARD NOT WRITTEN")
+                fault(if (guard.held) "LAST START DIDN'T FINISH" else "START GUARD NOT WRITTEN")
                 _readyState.value = VoiceReadyState.UNAVAILABLE
                 return
             }

@@ -118,6 +118,9 @@ object FieldLink {
     /** Ceiling, from the largest MTU the spec allows (517). */
     const val MAX_CHUNK_BYTES = 512
 
+    /** The longest message a unit sends or takes, in characters. A field message is a few lines. */
+    const val MAX_TEXT_CHARS = 8_000
+
     /** Message ids wrap here. Only has to be unique among a peer's *in-flight* messages. */
     const val MSG_ID_WRAP = 1000
 
@@ -263,6 +266,9 @@ enum class RejectReason {
     /** Right shape, unusable numbers (index past total, zero total, non-numeric). */
     MALFORMED_HEADER,
 
+    /** More text than [FieldLink.MAX_TEXT_CHARS]. Kept, it could push every saved message out of the log. */
+    TOO_LONG,
+
     /**
      * A chunk of a message already delivered.
      *
@@ -294,6 +300,7 @@ class FieldLinkReassembler(private val ttlMs: Long = DEFAULT_TTL_MS) {
         val total: Int,
         val parts: MutableMap<Int, String> = mutableMapOf(),
         var lastSeenMs: Long = 0L,
+        var refused: Boolean = false,
     )
 
     /**
@@ -381,7 +388,16 @@ class FieldLinkReassembler(private val ttlMs: Long = DEFAULT_TTL_MS) {
             return LinkEvent.Partial(1, total)
         }
         slot.parts[index] = body      // a repeat of a chunk we already hold is simply idempotent
+        if (slot.parts.values.sumOf { it.length } > FieldLink.MAX_TEXT_CHARS + ADDRESS_CHARS) {
+            // The pieces are let go, but the number stays refused until the sender falls silent.
+            slot.parts.clear()
+            slot.refused = true
+        }
         slot.lastSeenMs = nowMs
+        if (slot.refused) {
+            slot.parts.clear()
+            return LinkEvent.Rejected(RejectReason.TOO_LONG)
+        }
 
         if (slot.parts.size < total) return LinkEvent.Partial(slot.parts.size, total)
 
@@ -470,5 +486,8 @@ class FieldLinkReassembler(private val ttlMs: Long = DEFAULT_TTL_MS) {
 
         /** Only a peer flooding us gets near this, and its fragments aren't worth more memory. */
         private const val MAX_LOST = 32
+
+        /** Room for the two callsigns and their separators in front of the text. */
+        private const val ADDRESS_CHARS = 2 * (FieldCallsign.MAX_LENGTH + 1)
     }
 }

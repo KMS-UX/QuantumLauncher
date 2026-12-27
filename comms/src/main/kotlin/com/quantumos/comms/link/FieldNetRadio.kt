@@ -860,7 +860,8 @@ class FieldNetRadio(
             is LinkEvent.Rejected -> when (event.reason) {
                 // Another app writing to us, and a duplicate write retry, are both normal noise on a
                 // shared radio. Logging them would drown the real ones.
-                RejectReason.NOT_A_FRAME, RejectReason.DUPLICATE -> Unit
+                // A message that is too long says so with each piece, and [reportLost] tells it once.
+                RejectReason.NOT_A_FRAME, RejectReason.DUPLICATE, RejectReason.TOO_LONG -> Unit
                 RejectReason.WRONG_PROTOCOL ->
                     onLog("Field net: a unit on an incompatible protocol tried to transmit.")
                 RejectReason.MALFORMED_HEADER, RejectReason.MALFORMED_BODY ->
@@ -891,6 +892,9 @@ class FieldNetRadio(
     fun plan(text: String, recipient: String, wireId: Int? = null, skip: Set<String> = emptySet()): SendPlan {
         if (!isOpen) return SendPlan.Refused("FIELD NET IS NOT OPEN")
         if (!hasClearance()) return SendPlan.Refused("NEARBY-DEVICE CLEARANCE NOT GRANTED")
+        if (text.length > FieldLink.MAX_TEXT_CHARS) {
+            return SendPlan.Refused("TOO LONG: ${text.length} OF ${FieldLink.MAX_TEXT_CHARS} CHARACTERS")
+        }
         // Only links that are ready. A connection attempt is in `clients` from its first moment, and
         // counting those is how a message to nobody was shown as sent.
         val writable = clients.filterValues { inboundOf(it) != null }.keys

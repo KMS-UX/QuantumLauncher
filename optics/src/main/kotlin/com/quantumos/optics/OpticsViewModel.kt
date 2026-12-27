@@ -159,7 +159,7 @@ class OpticsViewModel(app: Application) : AndroidViewModel(app) {
             settings = choices,
             defocusError = CamMath.defocusError(choices, pointing?.pitch),
             pointing = pointing,
-            fix = _fix.value?.takeIf { it.isCurrent(PositionSource.nowMs()) },
+            fix = _fix.value?.takeIf { it.isForStamp(PositionSource.nowMs()) },
         )
         _screen.update { it.copy(exposing = true) }
         try {

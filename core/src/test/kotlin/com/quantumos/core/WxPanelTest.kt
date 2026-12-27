@@ -168,6 +168,8 @@ class WxPanelTest {
         val state = japan(alerts = listOf(alert("HIGH WAVE ADVISORY", false)))
         for (l in listOf(
             lines(state.copy(positionAtMs = now - 3 * hour)),
+            lines(state.copy(positionAtMs = now - 20 * 60_000)),
+            lines(state.copy(positionRough = true)),
             lines(state.copy(positionAtMs = null, regionForced = true)),
         )) {
             assertFalse(l.has("ELSEWHERE") || l.has("YOUR POSITION") && !l.has("NOT YOUR POSITION"), "$l")
@@ -255,5 +257,12 @@ class WxPanelTest {
         val offices = WxPlanner.plan(nara, null, null)!!.source.targets.map { it.office }
         assertEquals("290000", offices.first())
         assertTrue("260000" in offices, "Kyoto's border is 4 km off")
+    }
+
+    @Test
+    fun `a position good to 80 km is rough, and one good to 5 km is not`() {
+        fun plan(km: Double) = WxPlanner.plan(WxFix(43.0618, 141.3545, atMs = now, accuracyKm = km), null, null)!!
+        assertTrue(plan(80.0).positionRough)
+        assertFalse(plan(5.0).positionRough)
     }
 }

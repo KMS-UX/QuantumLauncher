@@ -306,7 +306,12 @@ class Darkroom private constructor(private val app: Context) {
             runCatching { _nextFrame.value = store.nextFrame(dao.highestFrame() ?: 0) }
             var moved = 0
             var left = 0
-            for (file in held.listFiles { f -> f.name.endsWith(".jpg") }.orEmpty()) {
+            // CameraX writes under a name of its own first and renames when it's done, so only finished
+            // photos have ours. What it left behind when the app was stopped is no photo.
+            val yesterday = System.currentTimeMillis() - 24 * 3_600_000L
+            held.listFiles { f -> !f.name.startsWith(PhotoNames.PREFIX) && f.lastModified() < yesterday }
+                .orEmpty().forEach { it.delete() }
+            for (file in held.listFiles { f -> f.name.startsWith(PhotoNames.PREFIX) && f.name.endsWith(".jpg") }.orEmpty()) {
                 if (!inWork.add(file.name)) continue
                 try {
                     val old = Uri.fromFile(file)

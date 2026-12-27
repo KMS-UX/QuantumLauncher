@@ -15,7 +15,10 @@ class StartGuard(private val flag: File) {
 
     private var open = 0
 
-    /** The last start ended the app. Nothing starts by itself until [release]. */
+    /** When the start that never came back began, or null when there is none. */
+    val leftAtMs: Long? = flag.takeIf { it.exists() }?.lastModified()
+
+    /** The last start didn't finish, and it may have ended the app. Nothing starts by itself until [release]. */
     @Volatile
     var held: Boolean = flag.exists()
         private set

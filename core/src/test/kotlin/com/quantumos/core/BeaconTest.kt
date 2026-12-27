@@ -166,4 +166,15 @@ class BeaconTest {
         assertEquals(BeaconStatus.FAULT, e.status)
         assertTrue(e.masterState.value.environment.isStealthMode)
     }
+
+    @Test
+    fun stealthCallsOffALampThatWaitsForTheCamera() = runTest {
+        val e = unit()
+        e.askBeacon()
+        e.beacon.torchReported(TorchReading.TAKEN)
+        e.toggleStealthMode()
+        e.beacon.torchReported(TorchReading.OFF); advanceUntilIdle()
+        assertEquals(listOf(BeaconCommand.LIGHT), torch.orders, "it must not light in stealth")
+        assertTrue(e.masterState.value.environment.isStealthMode)
+    }
 }
